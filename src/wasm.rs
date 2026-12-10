@@ -1,6 +1,5 @@
 use core::fmt;
 use std::error;
-use wabt::wat2wasm;
 
 pub enum Expression {
     Atom(String),
@@ -92,7 +91,7 @@ impl Expression {
     }
 
     pub fn to_bin(self) -> Result<Vec<u8>, Box<dyn error::Error>> {
-        Ok(wat2wasm(self.to_string())?)
+        Ok(wat::parse_str(self.to_string())?)
     }
 
     pub fn to_pretty(&self, width: usize) -> String {

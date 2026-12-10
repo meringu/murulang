@@ -1,11 +1,11 @@
 use ast::Program;
-use clap::Clap;
+use clap::Args;
 use from_pest::FromPest;
 use log::LevelFilter;
-use pest::Parser;
+use pest::Parser as _;
 use std::error;
 use wasmtime::{Engine, Linker, Module, Store};
-use wasmtime_wasi::sync::WasiCtxBuilder;
+use wasmtime_wasi::{p1, WasiCtxBuilder};
 
 use crate::ast;
 use crate::err;
@@ -13,13 +13,13 @@ use crate::parser;
 use crate::stdlib;
 
 // Build a muru program
-#[derive(Clap, Debug)]
+#[derive(Args, Debug)]
 pub struct Run {
     // Path to the muru file to build
     source: String,
 
     // Log level
-    #[clap(short)]
+    #[arg(short)]
     log_level: Option<LevelFilter>,
 }
 
@@ -67,17 +67,17 @@ impl Run {
 
         let engine = Engine::default();
         let mut linker = Linker::new(&engine);
-        wasmtime_wasi::add_to_linker(&mut linker, |s| s)?;
+        p1::add_to_linker_sync(&mut linker, |s| s)?;
         let wasi = WasiCtxBuilder::new()
             .inherit_stdio()
-            .inherit_args()?
-            .build();
+            .inherit_args()
+            .build_p1();
         let mut store = Store::new(&engine, wasi);
         let module = Module::from_binary(&engine, &bin)?;
         linker.module(&mut store, "", &module)?;
         linker
             .get_default(&mut store, "")?
-            .typed::<(), (), _>(&store)?
+            .typed::<(), ()>(&store)?
             .call(&mut store, ())?;
 
         Ok(())

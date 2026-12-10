@@ -178,7 +178,7 @@ impl<'a> Function<'a> {
                 FunctionParameter::Literal(l) => {
                     conditions.push(format!(
                         r#"({}.eq
-    (get_local {})
+    (local.get {})
     ({}.const {})
 )"#,
                         l.get_type().to_wasm(),

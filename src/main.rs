@@ -17,14 +17,13 @@ mod stdlib;
 mod wasm;
 
 use crate::command::SubCommand;
-use clap::{AppSettings, Clap};
+use clap::Parser;
 use log::{debug, error, log_enabled, Level};
 
-#[derive(Clap, Debug)]
-#[clap(version = "1.0", author = "Henry Muru Paenga <meringu@gmail.com>")]
-#[clap(setting = AppSettings::ColoredHelp)]
+#[derive(Parser, Debug)]
+#[command(version, author)]
 struct Opts {
-    #[clap(subcommand)]
+    #[command(subcommand)]
     subcmd: SubCommand,
 }
 

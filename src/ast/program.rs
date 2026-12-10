@@ -26,7 +26,7 @@ impl<'a> Program<'a> {
             "module",
             wasm!(
                 "import",
-                wasm_quote!("wasi_unstable"),
+                wasm_quote!("wasi_snapshot_preview1"),
                 wasm_quote!("fd_write"),
                 wasm!(
                     "func",
@@ -161,12 +161,10 @@ mod tests {
     use crate::parser;
     use crate::stdlib;
     use from_pest::FromPest;
-    use gag::BufferRedirect;
     use pest::Parser;
-    use std::io::Read;
     use stdlib::Lib;
     use wasmtime::{Engine, Linker, Module, Store};
-    use wasmtime_wasi::sync::WasiCtxBuilder;
+    use wasmtime_wasi::{p1, p2::pipe::MemoryOutputPipe, WasiCtxBuilder};
 
     #[test]
     fn test_example() {
@@ -178,27 +176,20 @@ mod tests {
 
         let engine = Engine::default();
         let mut linker = Linker::new(&engine);
-        wasmtime_wasi::add_to_linker(&mut linker, |s| s).unwrap();
-        let wasi = WasiCtxBuilder::new()
-            .inherit_stdio()
-            .inherit_args()
-            .unwrap()
-            .build();
+        p1::add_to_linker_sync(&mut linker, |s| s).unwrap();
+        let stdout = MemoryOutputPipe::new(1024);
+        let wasi = WasiCtxBuilder::new().stdout(stdout.clone()).build_p1();
         let mut store = Store::new(&engine, wasi);
         let module = Module::from_binary(&engine, &bin).unwrap();
         linker.module(&mut store, "", &module).unwrap();
         let func = linker
             .get_default(&mut store, "")
             .unwrap()
-            .typed::<(), (), _>(&store)
+            .typed::<(), ()>(&store)
             .unwrap();
 
-        let mut buf = BufferRedirect::stdout().unwrap();
         func.call(&mut store, ()).unwrap();
 
-        let mut output = String::new();
-        buf.read_to_string(&mut output).unwrap();
-
-        assert_eq!(&output[..], "1\u{0}4\u{0}\n\u{0}");
+        assert_eq!(&stdout.contents()[..], b"1\x004\x00\n\x00");
     }
 }

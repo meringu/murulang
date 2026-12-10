@@ -2,11 +2,11 @@ mod build;
 mod run;
 
 use build::Build;
-use clap::Clap;
+use clap::Subcommand;
 use run::Run;
 use std::error;
 
-#[derive(Clap, Debug)]
+#[derive(Subcommand, Debug)]
 pub enum SubCommand {
     Build(Build),
     Run(Run),

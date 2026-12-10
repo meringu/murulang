@@ -1,8 +1,8 @@
 use ast::Program;
-use clap::Clap;
+use clap::Args;
 use from_pest::FromPest;
 use log::LevelFilter;
-use pest::Parser;
+use pest::Parser as _;
 use std::error;
 use std::io::Write;
 
@@ -12,17 +12,17 @@ use crate::parser;
 use crate::stdlib;
 
 // Build a muru program
-#[derive(Clap, Debug)]
+#[derive(Args, Debug)]
 pub struct Build {
     // Path to the muru file to build
     source: String,
 
     // Output file name
-    #[clap(short)]
+    #[arg(short)]
     output: Option<String>,
 
     // Log level
-    #[clap(short)]
+    #[arg(short)]
     log_level: Option<LevelFilter>,
 }
 

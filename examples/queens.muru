@@ -1,0 +1,18 @@
+# In how many ways can eight queens stand on a chessboard without attacking
+# each other? Columns and diagonals under attack are the bits of three numbers.
+
+main = queens(8)
+
+export queens : i32 -> i32
+queens(size) = place((1 << size) - 1, 0, 0, 0)
+
+# `all` has a 1 for every column; a full board is one solution.
+place(all, columns, _, _) if columns == all = 1
+place(all, columns, left, right) = try(all, columns, left, right, all & ((columns | left | right) ^ all))
+
+# Tries the lowest free column, then the others.
+try(_, _, _, _, 0) = 0
+try(all, columns, left, right, free) =
+  queen = free & -free
+  here = place(all, columns | queen, (left | queen) << 1, (right | queen) >> 1)
+  here + try(all, columns, left, right, free ^ queen)

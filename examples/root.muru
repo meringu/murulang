@@ -1,0 +1,11 @@
+# To find the square root of n, improve a guess until it stops changing.
+# (There is a built-in `sqrt`, which is one instruction.)
+
+main = root(2)
+
+export root : f64 -> f64
+root(n) = improve(n, n)
+
+improve(n, guess) =
+  better = (guess + n / guess) / 2
+  if abs(better - guess) < 1e-15 * better then better else improve(n, better)

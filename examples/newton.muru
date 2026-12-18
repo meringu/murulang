@@ -1,0 +1,23 @@
+# Newton's method finds a root of z^3 = 1 by making a guess better and better.
+# The colour says which of the three roots a starting guess ends up at,
+# and the brightness says how long it took.
+
+export pixel : (f64, f64) -> (f64, f64, f64)
+pixel(x, y) = improve(x * 3 - 1.5, y * 3 - 1.5, 0)
+
+improve(_, _, 40) = (0, 0, 0)
+improve(x, y, n) if near(x - 1, y) = tint(n, (0.95, 0.45, 0.25))
+improve(x, y, n) if near(x + 0.5, y - 0.8660254) = tint(n, (0.2, 0.65, 0.6))
+improve(x, y, n) if near(x + 0.5, y + 0.8660254) = tint(n, (0.3, 0.35, 0.75))
+improve(x, y, n) =
+  # z - (z^3 - 1) / (3 * z^2)
+  x2 = x * x - y * y
+  y2 = 2 * x * y
+  size = 3 * (x2 * x2 + y2 * y2)
+  improve(x * 2 / 3 + x2 / size, y * 2 / 3 - y2 / size, n + 1)
+
+near(x, y) = x * x + y * y < 0.0001
+
+tint(n, (r, g, b)) =
+  light = 1.25 - f64(n) / 16
+  (r * light, g * light, b * light)

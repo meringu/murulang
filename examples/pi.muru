@@ -1,0 +1,14 @@
+# Throw darts at a square. The share that lands inside the circle is pi / 4.
+import noise from "noise.wasm"
+
+main = estimate(1000000)
+
+export estimate : i32 -> f64
+estimate(darts) = 4 * f64(hits(darts)) / f64(darts)
+
+# Adding to the result of a call still compiles to a loop.
+hits(0) = 0
+hits(n) =
+  x = noise.random(n, 1)
+  y = noise.random(n, 2)
+  hits(n - 1) + (if x * x + y * y < 1 then 1 else 0)

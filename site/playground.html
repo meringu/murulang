@@ -1,0 +1,54 @@
+<main class="play">
+<h1 class="hidden" id="content" tabindex="-1">Murulang playground</h1>
+<div class="bar">
+<label for="example">Example</label>
+<select id="example"><option value="" hidden>Your program</option>{{examples}}</select>
+<button type="button" id="share">Copy link</button>
+<button type="button" id="download">Download .wasm</button>
+<a href="/playground.html">How this works</a>
+</div>
+<div class="panes">
+<section class="code">
+<h2 class="hidden">Program</h2>
+<div class="editor" id="editor">
+<div class="numbers" aria-hidden="true"></div>
+<div class="text">
+<pre class="marks" aria-hidden="true"></pre>
+<pre class="colors" aria-hidden="true"></pre>
+<textarea id="source" aria-label="Program" aria-describedby="editor-help" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off"></textarea>
+</div>
+<div class="tip" id="tip" hidden></div>
+</div>
+<p class="hidden" id="editor-help">Tab indents. Press Escape and then Tab to leave the editor.</p>
+<p class="here"><code id="here"></code></p>
+<ul class="problems" id="problems" role="list"></ul>
+</section>
+<section class="result">
+<h2 class="hidden">Result</h2>
+<div class="tabs" role="tablist" aria-label="Result">
+<button type="button" role="tab" id="tab-output" aria-selected="true">Output</button>
+<button type="button" role="tab" id="tab-wat" aria-selected="false" tabindex="-1">WebAssembly</button>
+</div>
+<div role="tabpanel" id="output" aria-labelledby="tab-output">
+<div class="stage" id="stage" hidden>
+<canvas id="picture" width="512" height="512" tabindex="0" role="img" aria-label="What the program draws"></canvas>
+<div class="controls">
+<button type="button" id="pause" hidden>Pause</button>
+<button type="button" id="restart" hidden>Start again</button>
+<span class="keys" id="keys" hidden></span>
+<span id="rate"></span>
+</div>
+</div>
+<div class="sound" id="sound" hidden>
+<button type="button" id="listen">Play sound</button>
+<canvas id="wave" width="600" height="120" aria-hidden="true"></canvas>
+</div>
+<div id="values"></div>
+<p class="stopped" id="stopped" hidden></p>
+</div>
+<div role="tabpanel" id="wat" aria-labelledby="tab-wat" tabindex="0" hidden><pre><code id="wat-text"></code></pre></div>
+<p class="status" id="status"></p>
+</section>
+</div>
+<p class="hidden" role="status" id="announce"></p>
+</main>

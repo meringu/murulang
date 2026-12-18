@@ -1,0 +1,55 @@
+# Ray marching: from the eye, step along each ray by the distance to the
+# nearest thing. That can never go through anything.
+import math from "math.wasm"
+import vec from "vec.wasm"
+import color from "color.wasm"
+
+type Vec = (f64, f64, f64)
+
+export pixel : (f64, f64, f64) -> Vec
+pixel(x, y, t) =
+  eye = (0, 1.2, -4)
+  ray = vec.normalize((x - 0.5, 0.36 - y, 0.9))
+  far = march(eye, ray, t, 0, 0)
+  if far > 20 then sky(ray)
+  else color.mix(surface(vec.add(eye, vec.scale(ray, far)), t), sky(ray), far * far / 400)
+
+sky((_, y, _)) = color.mix((0.85, 0.9, 0.95), (0.35, 0.55, 0.8), max(0, min(1, y * 2.5)))
+
+march(_, _, _, far, n) if n == 90 or far > 20 = far
+march(from, ray, t, far, n) =
+  gap = scene(vec.add(from, vec.scale(ray, far)), t)
+  if gap < 0.001 then far else march(from, ray, t, far + gap, n + 1)
+
+# The distance to the floor or to the nearest of three bouncing spheres.
+scene : (Vec, f64) -> f64
+scene((x, y, z), t) =
+  a = ball((x + 1.3, y - bounce(t), z), 0.6)
+  b = ball((x, y - bounce(t + 0.35), z - 0.6), 0.6)
+  c = ball((x - 1.3, y - bounce(t + 0.7), z), 0.6)
+  min(y, min(a, min(b, c)))
+
+ball(p, radius) = vec.length(p) - radius
+bounce(t) = 0.6 + abs(math.sin(t * 2.2)) * 0.8
+
+surface((x, y, z), t) =
+  p = (x, y, z)
+  normal = slope(p, t)
+  sun = (0.5, 0.75, -0.43)
+  lit = max(0, vec.dot(normal, sun))
+  shadow = if march(vec.add(p, vec.scale(normal, 0.01)), sun, t, 0, 0) > 20 then 1.0 else 0.25
+  vec.scale(paint(x, y, z), 0.25 + 0.75 * lit * shadow)
+
+paint(x, y, z) if y < 0.01 =
+  if (i32(floor(x)) + i32(floor(z))) & 1 == 0 then (0.9, 0.88, 0.82) else (0.35, 0.4, 0.45)
+paint(x, _, _) if x < -0.65 = (0.9, 0.35, 0.25)
+paint(x, _, _) if x > 0.65 = (0.2, 0.5, 0.75)
+paint(_, _, _) = (0.95, 0.75, 0.25)
+
+# Which way the surface faces: where the distance grows fastest.
+slope((x, y, z), t) =
+  here = scene((x, y, z), t)
+  vec.normalize((
+    scene((x + 0.001, y, z), t) - here,
+    scene((x, y + 0.001, z), t) - here,
+    scene((x, y, z + 0.001), t) - here))

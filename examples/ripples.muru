@@ -1,0 +1,12 @@
+# Waves spread from the pointer and from two fixed points, and add up.
+import math from "math.wasm"
+
+export pixel : (f64, f64, f64, f64, f64) -> (f64, f64, f64)
+pixel(x, y, t, mx, my) =
+  height = wave(x - mx, y - my, t) + wave(x - 0.2, y - 0.25, t) + wave(x - 0.8, y - 0.7, t)
+  light = 0.5 + height * 0.3
+  (light * 0.35, 0.2 + light * 0.6, 0.35 + light * 0.6)
+
+wave(dx, dy, t) =
+  distance = sqrt(dx * dx + dy * dy)
+  math.sin(distance * 70 - t * 6) / (1 + distance * 4)

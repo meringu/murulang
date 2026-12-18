@@ -1,0 +1,44 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Murulang",
+  "scopeName": "source.muru",
+  "patterns": [{ "include": "#all" }],
+  "repository": {
+    "all": {
+      "patterns": [
+        { "name": "comment.line.number-sign.muru", "match": "#.*$" },
+        { "name": "string.quoted.double.muru", "match": "\"[^\"]*\"" },
+        {
+          "match": "^(import)\\s+(\\w+)\\s+(from)\\b",
+          "captures": {
+            "1": { "name": "keyword.control.import.muru" },
+            "2": { "name": "entity.name.namespace.muru" },
+            "3": { "name": "keyword.control.import.muru" }
+          }
+        },
+        {
+          "match": "^(type)\\s+(\\w+)",
+          "captures": { "1": { "name": "keyword.other.type.muru" }, "2": { "name": "entity.name.type.muru" } }
+        },
+        {
+          "match": "^(export)\\s+(\\w+)",
+          "captures": { "1": { "name": "keyword.other.export.muru" }, "2": { "name": "entity.name.function.muru" } }
+        },
+        { "name": "keyword.control.muru", "match": "\\b(if|then|else|match)\\b" },
+        { "name": "keyword.operator.logical.muru", "match": "\\b(and|or|not)\\b" },
+        { "name": "constant.language.boolean.muru", "match": "\\b(true|false)\\b" },
+        { "name": "constant.numeric.muru", "match": "\\b(0x[0-9a-fA-F_]+|0b[01_]+|\\d[\\d_]*(\\.\\d[\\d_]*)?([eE][+-]?\\d+)?)\\b" },
+        { "name": "support.type.primitive.muru", "match": "\\b(i32|i64|f32|f64|bool)\\b" },
+        {
+          "name": "support.function.builtin.muru",
+          "match": "(?<!\\.)\\b(abs|min|max|sqrt|floor|ceil|trunc|round|copysign|popcount|leading_zeros|trailing_zeros|rotate_left|rotate_right|to_bits|from_bits)(?=\\()"
+        },
+        { "name": "entity.name.function.muru", "match": "^(?!(import|export|type|if|then|else|match|and|or|not|true|false)\\b)[A-Za-z_]\\w*" },
+        { "name": "entity.name.function.call.muru", "match": "\\b[A-Za-z_]\\w*(?=\\()" },
+        { "name": "entity.name.type.muru", "match": "\\b[A-Z]\\w*\\b" },
+        { "name": "keyword.operator.muru", "match": "->|\\|>|==|!=|<=|>=|<<|>>>?|[-+*/%&|^<>=:]" },
+        { "name": "punctuation.muru", "match": "[(),.]" }
+      ]
+    }
+  }
+}

@@ -1,0 +1,35 @@
+# `sound` is called for every sample, with the time in seconds.
+# Its result is the position of the loudspeaker, from -1 to 1.
+import math from "math.wasm"
+
+export sound : f64 -> f64
+sound(t) =
+  beat = t * 4
+  lead = pluck(note(i32(beat) & 15), math.fract(beat) / 4)
+  bass = pluck(root((i32(beat) >> 2) & 3), math.fract(beat / 4)) * 0.8
+  lead * 0.35 + bass * 0.4
+
+# A string: a few overtones, the higher ones fading faster.
+pluck(key, age) =
+  turn = frequency(key) * age * math.tau
+  (math.sin(turn) + math.sin(turn * 2) * math.exp(-age * 8) / 2) * math.exp(-age * 5)
+
+# Keys count semitones from A at 440 Hz.
+frequency(key) = 440 * math.pow(2, f64(key) / 12)
+
+note(0 | 8) = 0
+note(1 | 3 | 11) = 3
+note(2 | 10) = 7
+note(4) = 8
+note(5 | 7) = 3
+note(6) = 12
+note(9) = 5
+note(12) = 10
+note(13) = 7
+note(14) = 5
+note(_) = 2
+
+root(0) = -24
+root(1) = -28
+root(2) = -21
+root(_) = -26

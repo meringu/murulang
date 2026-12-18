@@ -1,0 +1,3 @@
+# The compiler calls itself for nested programs, so it needs more stack than the default megabyte.
+[target.wasm32-unknown-unknown]
+rustflags = ["-C", "link-arg=-zstack-size=4194304"]

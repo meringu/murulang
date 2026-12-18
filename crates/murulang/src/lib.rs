@@ -1,5 +1,6 @@
 //! The Murulang compiler: source text in, a WebAssembly module out.
 
+pub mod analysis;
 pub mod ast;
 mod cases;
 mod check;
@@ -41,31 +42,7 @@ pub fn compile_with(
     source: &str, files: &dyn Fn(&str) -> Option<Vec<u8>>, optimise: bool,
 ) -> Result<Output, Vec<Diag>> {
     let program = parser::parse(source)?;
-    let mut errors = Vec::new();
-    let mut modules = Vec::new();
-    let mut types: Vec<ModuleTypes> = Vec::new();
-    for i in &program.imports {
-        let fail = |message: String| Diag::error(i.span, message);
-        if types.iter().any(|m| m.name == i.name) {
-            errors.push(fail(format!("another import is already called `{}`", i.name)));
-            continue;
-        }
-        let Some(bytes) = files(&i.file).or_else(|| std_modules::compiled(&i.file)) else {
-            let names: Vec<String> = std_modules::ALL.iter().map(|m| format!("`{}.wasm`", m.0)).collect();
-            errors.push(
-                fail(format!("can't find the module `{}`", i.file))
-                    .help(format!("the libraries that come with Murulang are {}", names.join(", "))),
-            );
-            continue;
-        };
-        match wasm::Module::decode(&bytes).and_then(|m| Ok((interface(&m)?, m))) {
-            Ok((exports, module)) => {
-                types.push(ModuleTypes { name: i.name.clone(), exports: exports.into_iter().collect() });
-                modules.push(module);
-            }
-            Err(e) => errors.push(fail(format!("can't import `{}`: {e}", i.file))),
-        }
-    }
+    let (modules, types, errors) = load_imports(&program, files);
     if !errors.is_empty() {
         return Err(errors);
     }
@@ -107,6 +84,38 @@ pub fn compile_with(
     let interface = exports.iter().map(|(n, t)| format!("{n} : {t}\n")).collect();
     let module = codegen::generate(&funcs, interface);
     Ok(Output { wasm: module.encode(), wat: module.wat(), exports, warnings: checked.warnings })
+}
+
+/// Reads the modules a program imports. Those that fail are left out.
+fn load_imports(
+    program: &ast::Program, files: &dyn Fn(&str) -> Option<Vec<u8>>,
+) -> (Vec<wasm::Module>, Vec<ModuleTypes>, Vec<Diag>) {
+    let mut errors = Vec::new();
+    let mut modules = Vec::new();
+    let mut types: Vec<ModuleTypes> = Vec::new();
+    for i in &program.imports {
+        let fail = |message: String| Diag::error(i.span, message);
+        if types.iter().any(|m| m.name == i.name) {
+            errors.push(fail(format!("another import is already called `{}`", i.name)));
+            continue;
+        }
+        let Some(bytes) = files(&i.file).or_else(|| std_modules::compiled(&i.file)) else {
+            let names: Vec<String> = std_modules::ALL.iter().map(|m| format!("`{}.wasm`", m.0)).collect();
+            errors.push(
+                fail(format!("can't find the module `{}`", i.file))
+                    .help(format!("the libraries that come with Murulang are {}", names.join(", "))),
+            );
+            continue;
+        };
+        match wasm::Module::decode(&bytes).and_then(|m| Ok((interface(&m)?, m))) {
+            Ok((exports, module)) => {
+                types.push(ModuleTypes { name: i.name.clone(), exports: exports.into_iter().collect() });
+                modules.push(module);
+            }
+            Err(e) => errors.push(fail(format!("can't import `{}`: {e}", i.file))),
+        }
+    }
+    (modules, types, errors)
 }
 
 /// The exports of a compiled module, with their types.

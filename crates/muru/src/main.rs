@@ -1,4 +1,6 @@
-//! The command line: `muru run`, `build`, `check`, `wat` and `types`.
+//! The command line: `muru run`, `build`, `check`, `wat`, `types` and `lsp`.
+
+mod lsp;
 
 use murulang::types::{FnTy, Ty};
 use std::path::{Path, PathBuf};
@@ -12,7 +14,8 @@ muru: compile and run Murulang programs
   muru build FILE.muru [-o OUT.wasm]      compile to WebAssembly
   muru check FILE.muru                    look for errors only
   muru wat FILE.muru                      show the WebAssembly as text
-  muru types FILE.wasm                    show what a compiled module exports";
+  muru types FILE.wasm                    show what a compiled module exports
+  muru lsp                                language server for editors, over stdin and stdout";
 
 fn main() -> ExitCode {
     // Deeply nested programs need more stack than the main thread has.
@@ -31,6 +34,7 @@ fn start() -> ExitCode {
         ["check", file] => compile(file).map(|_| ()),
         ["wat", file] => compile(file).map(|o| print!("{}", o.wat)),
         ["types", file] => types(file),
+        ["lsp"] | ["lsp", "--stdio"] => lsp::serve().map_err(|e| e.to_string()),
         ["help" | "--help" | "-h"] => {
             println!("{USAGE}");
             Ok(())

@@ -28,7 +28,7 @@ An expression continues onto the next line when that line is indented further, w
 ## Names
 
 Names start with a letter or `_` and continue with letters, digits and `_`. These words are reserved: `and`, `else`,
-`export`, `false`, `from`, `if`, `import`, `match`, `not`, `or`, `then`, `true`, `type`.
+`export`, `false`, `if`, `import`, `match`, `not`, `or`, `then`, `true`, `type`.
 
 A local name is given a value once. Giving it another value in the same scope, or in a scope inside it, is an error.
 A local name may hide a function of the same name.
@@ -81,7 +81,7 @@ Nothing else converts by itself. Use `i32(x)`, `i64(x)`, `f32(x)` and `f64(x)`.
 A function is one or more equations with the same name, written together. They are tried from top to bottom, and the first
 one whose patterns and guard match gives the result.
 
-```muru
+```muru = 12
 main = gcd(48, 36)
 
 gcd(a, 0) = a
@@ -107,7 +107,7 @@ A function without parameters is a constant, and is used without parentheses.
 
 `if` between the parameters and the `=` adds a condition.
 
-```muru
+```muru = -1
 main = sign(-12)
 
 sign(n) if n < 0 = -1
@@ -158,7 +158,7 @@ the program with an error. Dividing a floating-point number by zero gives infini
 
 `match` compares a value with patterns, using the same rules as equations. Each case goes on its own line, indented.
 
-```muru
+```muru = 29
 main = days(2, 2024)
 
 days(month, year) =
@@ -175,7 +175,7 @@ leap(y) = y % 4 == 0 and (y % 100 != 0 or y % 400 == 0)
 
 `name = value` inside a block names a value. `(a, b) = value` takes a tuple apart.
 
-```muru
+```muru = 302
 main =
   (q, r) = divide(17, 5)
   q * 100 + r
@@ -207,13 +207,13 @@ need a signature.
 
 `import name from "file.wasm"` uses another Murulang module. Its exports are called as `name.function(...)`.
 
-```muru
+```muru = 0.49999999999999994
 import math from "math.wasm"
 
 main = math.sin(math.pi / 6)
 ```
 
-The compiler looks for the file next to the source file, then among the [libraries it comes with](libraries.html). It
+The compiler looks for the file next to the source file, then among the [libraries it comes with](/libraries.html). It
 copies the functions you use into your module, so the result still has no imports.
 
 A module compiled by Murulang carries the types of its exports in a custom section named `murulang`. That is what makes

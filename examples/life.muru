@@ -1,0 +1,58 @@
+# Conway's Game of Life on a 16 by 16 board whose edges join up.
+# Each i64 holds four rows of 16 cells, one bit each.
+import noise from "noise.wasm"
+
+type Board = (i64, i64, i64, i64)
+
+# The board, and a count of steps
+export start : (Board, i32)
+start = ((scatter(1), scatter(2), scatter(3), scatter(4)), 0)
+
+scatter(seed) = (pair(seed) & pair(seed + 40)) | (pair(seed + 80) & pair(seed + 120))
+pair(seed) = i64(noise.hash(seed, 5)) << 32 ^ i64(noise.hash(seed, 9))
+
+# The board changes 10 times a second. Space scatters new cells.
+export step : ((Board, i32), i32) -> (Board, i32)
+step((board, n), keys) if keys & 16 != 0 = (shuffle(board, n), n + 1)
+step((board, n), _) if n % 6 != 0 = (board, n + 1)
+step((board, n), _) = ((quarter(board, 0), quarter(board, 1), quarter(board, 2), quarter(board, 3)), n + 1)
+
+shuffle((a, b, c, d), n) = (a ^ scatter(n), b ^ scatter(n + 1), c ^ scatter(n + 2), d ^ scatter(n + 3))
+
+quarter(board, q) = cells(board, q * 64, 63, 0)
+
+cells(_, _, -1, done) = done
+cells(board, from, n, done) = cells(board, from, n - 1, done << 1 | next(board, from + n))
+
+# A cell lives with three neighbours, or with two if it was alive.
+next(board, at) =
+  match neighbours(board, at & 15, at >> 4)
+    3 -> 1
+    2 -> cell(board, at & 15, at >> 4)
+    _ -> 0
+
+neighbours(board, x, y) =
+  cell(board, x - 1, y - 1) + cell(board, x, y - 1) + cell(board, x + 1, y - 1)
+    + cell(board, x - 1, y) + cell(board, x + 1, y)
+    + cell(board, x - 1, y + 1) + cell(board, x, y + 1) + cell(board, x + 1, y + 1)
+
+cell : (Board, i32, i32) -> i64
+cell((a, b, c, d), x, y) =
+  rows =
+    match y >> 2 & 3
+      0 -> a
+      1 -> b
+      2 -> c
+      _ -> d
+  rows >> i64((y & 3) * 16 + (x & 15)) & 1
+
+export draw : ((Board, i32), f64, f64) -> (f64, f64, f64)
+draw((board, _), x, y) =
+  column = x * 16
+  row = y * 16
+  dx = column - floor(column) - 0.5
+  dy = row - floor(row) - 0.5
+  inside = max(abs(dx), abs(dy)) < 0.43
+  if inside and cell(board, i32(column), i32(row)) == 1 then (0.45, 0.85, 0.6)
+  else if inside then (0.12, 0.15, 0.17)
+  else (0.08, 0.1, 0.11)

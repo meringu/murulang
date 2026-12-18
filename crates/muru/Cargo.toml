@@ -6,5 +6,6 @@ edition.workspace = true
 authors.workspace = true
 
 [dependencies]
+serde_json = "1"
 murulang = { path = "../murulang" }
 wasmtime = { version = "51", default-features = false, features = ["cranelift", "runtime"] }

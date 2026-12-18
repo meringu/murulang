@@ -1,0 +1,49 @@
+{
+  "name": "murulang",
+  "displayName": "Murulang",
+  "description": "Highlighting, errors, types, completion and rename for Murulang",
+  "version": "0.2.0",
+  "publisher": "meringu",
+  "repository": { "type": "git", "url": "https://github.com/meringu/murulang" },
+  "engines": { "vscode": "^1.91.0" },
+  "categories": ["Programming Languages"],
+  "main": "./extension.js",
+  "activationEvents": [],
+  "contributes": {
+    "languages": [
+      {
+        "id": "muru",
+        "aliases": ["Murulang"],
+        "extensions": [".muru"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      { "language": "muru", "scopeName": "source.muru", "path": "./syntaxes/muru.tmLanguage.json" },
+      {
+        "scopeName": "markdown.muru.codeblock",
+        "path": "./syntaxes/markdown.tmLanguage.json",
+        "injectTo": ["text.html.markdown"],
+        "embeddedLanguages": { "meta.embedded.block.muru": "muru" }
+      }
+    ],
+    "configuration": {
+      "title": "Murulang",
+      "properties": {
+        "murulang.path": {
+          "type": "string",
+          "default": "muru",
+          "scope": "machine",
+          "description": "The muru program to use. A full path is needed if it isn't on the PATH."
+        }
+      }
+    },
+    "commands": [
+      { "command": "murulang.run", "title": "Run This File", "category": "Murulang" },
+      { "command": "murulang.restart", "title": "Restart Language Server", "category": "Murulang" }
+    ]
+  },
+  "scripts": { "package": "vsce package --no-yarn" },
+  "dependencies": { "vscode-languageclient": "^9.0.1" },
+  "devDependencies": { "@vscode/vsce": "^3.0.0" }
+}

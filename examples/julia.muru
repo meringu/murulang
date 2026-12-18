@@ -1,0 +1,15 @@
+# The last two parameters are the pointer's position. Move it around!
+import color from "color.wasm"
+import math from "math.wasm"
+
+export pixel : (f64, f64, f64, f64, f64) -> (f64, f64, f64)
+pixel(x, y, time, mx, my) =
+  cx = mx * 1.2 - 1.15 + math.sin(time * 0.4) * 0.03
+  cy = my * 1.2 - 0.45 + math.cos(time * 0.3) * 0.03
+  escape(cx, cy, x * 3 - 1.5, y * 3 - 1.5, 0)
+
+escape(_, _, _, _, 90) = (0.05, 0.03, 0.1)
+escape(_, _, zx, zy, n) if zx * zx + zy * zy > 16 =
+  heat = f64(n) / 45
+  color.hsv(0.95 - heat * 0.4, 0.8 - heat * 0.4, min(1, heat * 1.6 + 0.12))
+escape(cx, cy, zx, zy, n) = escape(cx, cy, zx * zx - zy * zy + cx, 2 * zx * zy + cy, n + 1)

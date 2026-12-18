@@ -7,9 +7,13 @@ pub const ALL: &[(&str, &str)] = &[
     ("vec", include_str!("../std/vec.muru")),
 ];
 
-pub fn compiled(file: &str) -> Option<Vec<u8>> {
+pub fn source(file: &str) -> Option<&'static str> {
     let name = file.strip_suffix(".wasm")?;
-    let (_, source) = ALL.iter().find(|m| m.0 == name)?;
+    ALL.iter().find(|m| m.0 == name).map(|m| m.1)
+}
+
+pub fn compiled(file: &str) -> Option<Vec<u8>> {
+    let source = source(file)?;
     match crate::compile(source, &|_| None) {
         Ok(out) => Some(out.wasm),
         Err(e) => panic!("{}", e.iter().map(|d| d.render(file, source)).collect::<String>()),

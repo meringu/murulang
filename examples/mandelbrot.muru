@@ -1,0 +1,20 @@
+# Repeat z = z * z + c. Points where z stays small are in the set;
+# the others are coloured by how quickly z escapes.
+import math from "math.wasm"
+import color from "color.wasm"
+
+export pixel : (f64, f64) -> (f64, f64, f64)
+pixel(x, y) = escape(x * 2.6 - 1.95, y * 2.6 - 1.3, 0, 0, 0)
+
+escape(_, _, _, _, 200) = (0.02, 0.02, 0.05)
+escape(_, _, zx, zy, n) if zx * zx + zy * zy > 100 = shade(f64(n), zx * zx + zy * zy)
+escape(cx, cy, zx, zy, n) =
+  re = zx * zx - zy * zy + cx
+  im = 2 * zx * zy + cy
+  escape(cx, cy, re, im, n + 1)
+
+# The size of z when it escaped smooths out the bands between whole steps.
+shade(n, size) =
+  steps = n - math.log(math.log(size) / 2) / 0.6931
+  glow = 1 - math.exp(-steps / 12)
+  color.hsv(0.62 - steps * 0.012, 0.75 - glow * 0.35, glow)

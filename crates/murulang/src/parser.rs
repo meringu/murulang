@@ -39,7 +39,16 @@ const NOT: u8 = 4;
 const COMPARE: u8 = 5;
 
 pub fn parse(src: &str) -> Result<Program, Vec<Diag>> {
-    let tokens = lex(src).map_err(|d| vec![d])?;
+    let (program, errors) = parse_partly(src);
+    if errors.is_empty() { Ok(program) } else { Err(errors) }
+}
+
+/// The declarations that could be read, and the errors in the others.
+pub fn parse_partly(src: &str) -> (Program, Vec<Diag>) {
+    let tokens = match lex(src) {
+        Ok(tokens) => tokens,
+        Err(d) => return (Program::default(), vec![d]),
+    };
     let mut p = Parser { tokens, at: 0, margin: 1, depth: 0, open: 0 };
     let mut program = Program::default();
     let mut errors = Vec::new();
@@ -59,7 +68,7 @@ pub fn parse(src: &str) -> Result<Program, Vec<Diag>> {
             }
         }
     }
-    if errors.is_empty() { Ok(program) } else { Err(errors) }
+    (program, errors)
 }
 
 /// The text of one signature, as stored in a compiled module.
@@ -188,7 +197,10 @@ impl Parser {
         match &first.tok {
             Tok::Word("import") => {
                 let (name, _) = self.name("a name for the module")?;
-                self.expect("from")?;
+                if *self.peek() != Tok::Name("from".into()) {
+                    return self.expected("`from`");
+                }
+                self.bump();
                 match self.peek().clone() {
                     Tok::Text(file) => {
                         let span = self.bump();
@@ -341,6 +353,9 @@ impl Parser {
                     return Ok(parts.remove(0));
                 }
                 return Ok(Pattern { kind: PatternKind::Tuple(parts), span: start.to(end) });
+            }
+            Tok::Word(w) => {
+                return Err(Diag::error(start, format!("`{w}` is a reserved word")).help("pick another name"));
             }
             _ => return self.expected("a pattern"),
         };

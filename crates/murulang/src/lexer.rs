@@ -26,7 +26,7 @@ pub struct Token {
 }
 
 pub const WORDS: &[&str] = &[
-    "and", "else", "export", "false", "from", "if", "import", "match", "not", "or", "then", "true", "type",
+    "and", "else", "export", "false", "if", "import", "match", "not", "or", "then", "true", "type",
 ];
 
 /// Longest first, so that `>>>` wins over `>>`.

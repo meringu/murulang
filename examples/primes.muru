@@ -1,0 +1,14 @@
+# How many primes are there below 100,000?
+
+main = count(100000, 0)
+
+count(1, found) = found
+count(n, found) = count(n - 1, if prime(n) then found + 1 else found)
+
+export prime : i32 -> bool
+prime(n) if n < 2 = false
+prime(n) = no_divisor(n, 2)
+
+no_divisor(n, d) if d * d > n = true
+no_divisor(n, d) if n % d == 0 = false
+no_divisor(n, d) = no_divisor(n, d + 1)

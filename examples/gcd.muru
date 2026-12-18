@@ -1,0 +1,8 @@
+# Euclid's algorithm, about 2300 years old. The call is the last thing
+# the function does, so it compiles to a loop: see the WebAssembly tab.
+
+main = gcd(1071, 462)
+
+export gcd : (i32, i32) -> i32
+gcd(a, 0) = a
+gcd(a, b) = gcd(b, a % b)

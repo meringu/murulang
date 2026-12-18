@@ -1,0 +1,16 @@
+# Halve even numbers; triple odd ones and add one. Does every number reach 1?
+# Nobody knows. This finds the longest chain from a number below 100,000.
+
+# The number, and the length of its chain
+main = longest(100000, (0, 0))
+
+longest(0, best) = best
+longest(n, (start, length)) =
+  steps = chain(n, 1)
+  longest(n - 1, if steps >= length then (n, steps) else (start, length))
+
+# i64, because some chains climb past what fits in an i32.
+chain : (i64, i32) -> i32
+chain(1, steps) = steps
+chain(n, steps) if n % 2 == 0 = chain(n / 2, steps + 1)
+chain(n, steps) = chain(n * 3 + 1, steps + 1)

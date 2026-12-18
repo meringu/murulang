@@ -1,0 +1,10 @@
+[package]
+name = "murulang-site"
+description = "Builds murulang.henare.dev"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+
+[dependencies]
+murulang = { path = "../murulang" }
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }

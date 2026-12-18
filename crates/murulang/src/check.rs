@@ -83,7 +83,27 @@ struct Group<'a> {
 
 #[derive(Default)]
 struct Scope {
-    names: Vec<(String, LocalId, Ty)>,
+    names: Vec<(String, LocalId, Ty, Span)>,
+}
+
+/// One place where a name is written, for editors.
+#[derive(Debug, Clone)]
+pub struct Name {
+    pub span: Span,
+    pub name: String,
+    pub ty: FnTy,
+    pub of: Origin,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Origin {
+    /// Where the local name got its value.
+    Local(Span),
+    /// The first place that mentions the function: its signature or its first equation.
+    Function(Span),
+    /// The module's name in this file.
+    Module(String),
+    Builtin,
 }
 
 struct Checker<'a> {
@@ -98,6 +118,9 @@ struct Checker<'a> {
     bindings: Vec<(LocalId, String, Span)>,
     literals: Vec<(Number, Ty, Span)>,
     calls: HashSet<usize>,
+    /// Where each function starts.
+    starts: Vec<Span>,
+    facts: Vec<Name>,
 }
 
 const CONVERSIONS: &[&str] = &["i32", "i64", "f32", "f64"];
@@ -127,7 +150,11 @@ pub const BUILTINS: &[(&str, usize, Kind)] = &[
 ];
 
 pub fn check(program: &Program, modules: &[ModuleTypes]) -> Result<Checked, Vec<Diag>> {
-    let mut errors = Vec::new();
+    check_with_names(program, modules).0
+}
+
+/// Also reports what each name in the program means, as far as that is known.
+pub fn check_with_names(program: &Program, modules: &[ModuleTypes]) -> (Result<Checked, Vec<Diag>>, Vec<Name>) {
     let mut c = Checker {
         solver: Solver::default(),
         aliases: HashMap::new(),
@@ -139,7 +166,21 @@ pub fn check(program: &Program, modules: &[ModuleTypes]) -> Result<Checked, Vec<
         bindings: Vec::new(),
         literals: Vec::new(),
         calls: HashSet::new(),
+        starts: Vec::new(),
+        facts: Vec::new(),
     };
+    let result = check_program(program, &mut c);
+    let mut names = std::mem::take(&mut c.facts);
+    for n in &mut names {
+        let show = |t: &Ty| c.solver.finish(t).unwrap_or_else(|| c.solver.resolve(t));
+        n.ty = FnTy { params: n.ty.params.as_ref().map(|p| p.iter().map(show).collect()), result: show(&n.ty.result) };
+    }
+    names.sort_by_key(|n| n.span.start);
+    (result, names)
+}
+
+fn check_program<'a>(program: &'a Program, c: &mut Checker<'a>) -> Result<Checked, Vec<Diag>> {
+    let mut errors = Vec::new();
 
     // Aliases may use the ones above them.
     for t in &program.types {
@@ -213,6 +254,12 @@ pub fn check(program: &Program, modules: &[ModuleTypes]) -> Result<Checked, Vec<
                 Err(d) => errors.push(d),
             }
         }
+        let sig = sigs.get(g.name).map(|s| s.span);
+        let start = sig.filter(|s| s.start < first.span.start).unwrap_or(first.span);
+        for span in g.equations.iter().map(|e| e.span).chain(sig) {
+            c.facts.push(Name { span, name: g.name.to_string(), ty: ty.clone(), of: Origin::Function(start) });
+        }
+        c.starts.push(start);
         c.fns.push(ty);
     }
     if let Some(&i) = c.by_name.get("main") {
@@ -473,7 +520,8 @@ impl Checker<'_> {
                 }
                 let id = self.next_local;
                 self.next_local += 1;
-                scope.names.push((name.clone(), id, ty.clone()));
+                scope.names.push((name.clone(), id, ty.clone(), p.span));
+                self.local_fact(name, ty, p.span, p.span);
                 if warn {
                     self.bindings.push((id, name.clone(), p.span));
                 }
@@ -507,6 +555,11 @@ impl Checker<'_> {
         })
     }
 
+    fn local_fact(&mut self, name: &str, ty: &Ty, span: Span, start: Span) {
+        let ty = FnTy { params: None, result: ty.clone() };
+        self.facts.push(Name { span, name: name.to_string(), ty, of: Origin::Local(start) });
+    }
+
     fn number_type(&mut self, n: Number) -> Ty {
         self.solver.fresh(match n {
             Number::Int { .. } => Kind::Number,
@@ -534,9 +587,11 @@ impl Checker<'_> {
             }
             ExprKind::Bool(b) => (TKind::Bool(*b), Ty::Bool),
             ExprKind::Name { module: None, name } => match scope.names.iter().find(|(n, ..)| n == name) {
-                Some((_, id, ty)) => {
-                    self.used.insert(*id);
-                    (TKind::Local(*id), ty.clone())
+                Some((_, id, ty, start)) => {
+                    let (id, ty, start) = (*id, ty.clone(), *start);
+                    self.used.insert(id);
+                    self.local_fact(name, &ty, e.span, start);
+                    (TKind::Local(id), ty)
                 }
                 None => return self.call(None, name, e.span, None, e.span, scope),
             },
@@ -677,6 +732,11 @@ impl Checker<'_> {
                 }
             },
         };
+        let of = match &target {
+            FnRef::Own(i) => Origin::Function(self.starts[*i]),
+            FnRef::Import(i, _) => Origin::Module(self.modules[*i].name.clone()),
+        };
+        self.facts.push(Name { span, name: name.to_string(), ty: ty.clone(), of });
         let params = match (&ty.params, args) {
             (None, None) => &vec![],
             (None, Some(_)) => {
@@ -715,12 +775,15 @@ impl Checker<'_> {
             _ => self.solver.fresh(kind),
         };
         let args = self.args(name, &vec![ty.clone(); arity], args, whole, scope)?;
+        let params = Some(vec![ty.clone(); arity]);
         let result = match name {
             "to_bits" => Ty::I64,
             "from_bits" => Ty::F64,
             n if CONVERSIONS.contains(&n) => Ty::from_name(n).unwrap(),
             _ => ty,
         };
+        let ty = FnTy { params, result: result.clone() };
+        self.facts.push(Name { span, name: name.to_string(), ty, of: Origin::Builtin });
         Ok(TExpr { kind: TKind::Builtin(name, args), ty: result })
     }
 

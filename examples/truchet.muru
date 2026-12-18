@@ -1,0 +1,17 @@
+# Each tile has two quarter circles, in one of two directions at random.
+# They always meet at the edges, so the lines join up by themselves.
+import noise from "noise.wasm"
+
+export pixel : (f64, f64) -> (f64, f64, f64)
+pixel(x, y) =
+  column = floor(x * 12)
+  row = floor(y * 12)
+  flip = noise.random(i32(column), i32(row)) < 0.5
+  tile(if flip then 1 - (x * 12 - column) else x * 12 - column, y * 12 - row)
+
+tile(x, y) =
+  a = abs(sqrt(x * x + y * y) - 0.5)
+  b = abs(sqrt((1 - x) * (1 - x) + (1 - y) * (1 - y)) - 0.5)
+  line = max(0, min(1, (0.16 - min(a, b)) * 40))
+  shine = max(0, min(1, (0.05 - min(a, b)) * 40))
+  (0.1 + line * 0.75 + shine * 0.15, 0.16 + line * 0.25 + shine * 0.5, 0.2 + line * 0.1 + shine * 0.5)

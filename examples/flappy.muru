@@ -1,0 +1,35 @@
+# Bird height, bird speed, distance flown
+type Game = (f64, f64, f64)
+
+import noise from "noise.wasm"
+
+export start : Game
+start = (0.4, 0, 0)
+
+export step : (Game, i32) -> Game
+step((y, speed, far), keys) =
+  flap = keys & 20 != 0
+  new_speed = if flap then -0.009 else min(0.02, speed + 0.0005)
+  if crashed(y, far) then start else (y + new_speed, new_speed, far + 0.006)
+
+crashed(y, far) = y > 0.95 or y < 0 or pipe(far + 0.27, y - 0.02) or pipe(far + 0.27, y + 0.02)
+
+# Pipes stand 0.6 apart, each with a gap at its own height. The first is missing.
+pipe(x, y) =
+  number = i32(x / 0.6)
+  along = x - f64(number) * 0.6
+  opening = 0.25 + noise.random(number, 3) * 0.4
+  number > 0 and along < 0.12 and abs(y - opening) > 0.15
+
+export draw : (Game, f64, f64) -> (f64, f64, f64)
+draw((bird, speed, far), x, y) =
+  dx = x - 0.27
+  dy = y - bird
+  if dx * dx + dy * dy < 0.0009 then body(dx, dy)
+  else if y > 0.95 then (0.75, 0.65, 0.4)
+  else if pipe(x + far, y) then (0.3, 0.65, 0.35)
+  else (0.5 + y * 0.3, 0.75 + y * 0.1, 0.9)
+
+body(dx, dy) if dx > 0.008 and dx < 0.018 and dy < -0.004 and dy > -0.014 = (0.1, 0.1, 0.1)
+body(dx, dy) if dx > 0.02 and dy > -0.004 = (0.95, 0.5, 0.2)
+body(_, _) = (0.98, 0.85, 0.3)

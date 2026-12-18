@@ -1,0 +1,49 @@
+# A game is three functions. `start` is the first state, `step` makes the next
+# state 60 times a second, and `draw` colours a point of the picture.
+#
+# Keys are bits: 1 left, 2 right, 4 up, 8 down, 16 space or touch.
+
+# Bat, ball position, ball speed, and one bit for each brick
+type Game = (f64, (f64, f64), (f64, f64), i32)
+
+export start : Game
+start = (0.5, (0.5, 0.8), (0.004, -0.008), 0xffffffff)
+
+export step : (Game, i32) -> Game
+step((_, (_, y), _, _), _) if y > 1.05 = start
+step((_, _, _, 0), _) = start
+step((bat, (x, y), speed, bricks), keys) =
+  (vx, vy) = bounce(x, y, speed, bat)
+  hit = brick_at(x + vx, y + vy) & bricks
+  new_bat = max(0.1, min(0.9, bat + direction(keys) * 0.014))
+  if hit != 0 then (new_bat, (x + vx, y), (vx, -vy), bricks ^ hit)
+  else (new_bat, (x + vx, y + vy), (vx, vy), bricks)
+
+direction(keys) = f64(keys >> 1 & 1) - f64(keys & 1)
+
+bounce(x, y, (vx, vy), bat) =
+  across = if x < 0.02 then abs(vx) else if x > 0.98 then -abs(vx) else vx
+  if y < 0.02 then (across, abs(vy))
+  # Where the ball meets the bat decides its new direction.
+  else if y > 0.91 and y < 0.94 and abs(x - bat) < 0.11 then ((x - bat) * 0.1, -abs(vy))
+  else (across, vy)
+
+# The bit of the brick at a point: four rows of eight, or 0 for none.
+brick_at(x, y) if y < 0.1 or y >= 0.3 or x < 0 or x >= 1 = 0
+brick_at(x, y) = 1 << (i32((y - 0.1) * 20) * 8 + i32(x * 8))
+
+export draw : (Game, f64, f64) -> (f64, f64, f64)
+draw((bat, (bx, by), _, bricks), x, y) =
+  dx = x - bx
+  dy = y - by
+  if dx * dx + dy * dy < 0.0002 then (1, 1, 1)
+  else if abs(x - bat) < 0.1 and abs(y - 0.935) < 0.01 then (0.95, 0.75, 0.3)
+  else if brick_at(x, y) & bricks != 0 and gap(x * 8, 0.04) and gap((y - 0.1) * 20, 0.1) then row_color(i32((y - 0.1) * 20))
+  else (0.08, 0.1, 0.15)
+
+gap(a, size) = a - floor(a) > size
+
+row_color(0) = (0.9, 0.35, 0.3)
+row_color(1) = (0.95, 0.6, 0.3)
+row_color(2) = (0.4, 0.75, 0.5)
+row_color(_) = (0.3, 0.6, 0.85)

@@ -1,0 +1,41 @@
+# A clock that starts at ten past ten and runs sixty times too fast.
+import math from "math.wasm"
+import color from "color.wasm"
+
+type Color = (f64, f64, f64)
+
+export pixel : (f64, f64, f64) -> Color
+pixel(px, py, t) =
+  x = px - 0.5
+  y = 0.5 - py
+  minutes = 610 + t
+  face(x, y)
+    |> ink(hand(x, y, minutes / 720, 0.2) - 0.012, (0.15, 0.17, 0.2))
+    |> ink(hand(x, y, minutes / 60, 0.32) - 0.008, (0.15, 0.17, 0.2))
+    |> ink(hand(x, y, t, 0.35) - 0.003, (0.85, 0.25, 0.2))
+    |> ink(sqrt(x * x + y * y) - 0.018, (0.85, 0.25, 0.2))
+
+face(x, y) =
+  radius = sqrt(x * x + y * y)
+  (0.2, 0.42, 0.45)
+    |> ink(radius - 0.44, (0.15, 0.17, 0.2))
+    |> ink(radius - 0.42, (0.97, 0.95, 0.9))
+    |> ink(tick(x, y, radius), (0.15, 0.17, 0.2))
+
+# Folding the circle into twelve equal slices draws every tick at once.
+tick(x, y, radius) =
+  slice = math.atan2(x, y) / math.tau * 12
+  across = abs(slice - round(slice)) * radius * 0.52
+  max(across - 0.005, abs(radius - 0.375) - 0.02)
+
+# The distance to a line from the middle; `turn` goes from 0 to 1 around the clock.
+hand(x, y, turn, length) =
+  dx = math.sin(turn * math.tau)
+  dy = math.cos(turn * math.tau)
+  along = math.clamp(x * dx + y * dy, 0, length)
+  ax = x - dx * along
+  ay = y - dy * along
+  sqrt(ax * ax + ay * ay)
+
+ink : (Color, f64, Color) -> Color
+ink(below, distance, paint) = color.mix(below, paint, math.clamp(0.5 - distance * 400, 0, 1))

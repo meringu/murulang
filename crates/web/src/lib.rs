@@ -1,7 +1,7 @@
 //! The compiler as a WebAssembly module with a plain interface:
 //!
 //! - `alloc(n)` gives room for `n` bytes of source text.
-//! - `compile(ptr, n)` and `highlight(ptr, n)` take that text and free it. They return the address of a result: its
+//! - `compile(ptr, n)`, `highlight(ptr, n)` and `names(ptr, n)` take that text and free it. They return the address of a result: its
 //!   length in 4 bytes, then the bytes.
 //! - `release(ptr)` frees a result.
 //!
@@ -67,6 +67,27 @@ pub unsafe extern "C" fn compile(ptr: *mut u8, n: usize) -> *mut u8 {
     out.extend_from_slice(json.as_bytes());
     out.extend_from_slice(&wasm);
     give(&out)
+}
+
+/// Every name in the program as JSON: where it is, its type, and its description.
+///
+/// # Safety
+/// `ptr` comes from `alloc(n)` and isn't used again.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn names(ptr: *mut u8, n: usize) -> *mut u8 {
+    let source = String::from_utf8_lossy(&unsafe { take(ptr, n) }).into_owned();
+    let analysis = murulang::analysis::analyse(&source, &|_| None);
+    let at = |byte: usize| source[..byte].encode_utf16().count();
+    let items: Vec<String> = analysis
+        .names
+        .iter()
+        .map(|n| {
+            let doc = analysis.doc(&source, n).map_or("null".into(), |d| quote(&d));
+            let text = quote(&format!("{} : {}", n.name, n.ty));
+            format!("[{},{},{text},{doc}]", at(n.span.start), at(n.span.end))
+        })
+        .collect();
+    give(format!("[{}]", items.join(",")).as_bytes())
 }
 
 /// Positions are given the way JavaScript counts them, in UTF-16 units.

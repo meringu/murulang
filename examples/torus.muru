@@ -1,0 +1,38 @@
+# The distance to a torus is the distance to a circle, less its thickness.
+import math from "math.wasm"
+import vec from "vec.wasm"
+
+type Vec = (f64, f64, f64)
+
+export pixel : (f64, f64, f64) -> Vec
+pixel(x, y, t) =
+  eye = turn((0, 0, -4), t)
+  ray = turn(vec.normalize((x - 0.5, 0.5 - y, 1.1)), t)
+  look(eye, ray, 0, 0)
+
+# Turning the eye the other way looks the same as turning the torus.
+turn(v, t) =
+  tipped = vec.rotate_x(v, math.cos(t * 0.8), math.sin(t * 0.8))
+  vec.rotate_y(tipped, math.cos(t * 0.5), math.sin(t * 0.5))
+
+look(_, (x, y, z), far, n) if far > 8 or n == 80 = (0.07 + x * 0.03, 0.09 + y * 0.03, 0.14 + z * 0.03)
+look(eye, ray, far, n) =
+  p = vec.add(eye, vec.scale(ray, far))
+  gap = torus(p)
+  if gap < 0.001 then glaze(p, ray) else look(eye, ray, far + gap, n + 1)
+
+torus((x, y, z)) =
+  from_circle = sqrt(x * x + z * z) - 1.1
+  sqrt(from_circle * from_circle + y * y) - 0.45
+
+glaze((x, y, z), ray) =
+  here = torus((x, y, z))
+  normal = vec.normalize((
+    torus((x + 0.001, y, z)) - here,
+    torus((x, y + 0.001, z)) - here,
+    torus((x, y, z + 0.001)) - here))
+  facing = max(0, -vec.dot(normal, ray))
+  shine = math.pow(facing, 40)
+  stripes = math.smoothstep(-0.1, 0.1, math.sin(math.atan2(z, x) * 12))
+  base = vec.mix((0.9, 0.3, 0.35), (0.98, 0.85, 0.7), stripes)
+  vec.add(vec.scale(base, 0.15 + 0.8 * facing), (shine * 0.4, shine * 0.4, shine * 0.4))

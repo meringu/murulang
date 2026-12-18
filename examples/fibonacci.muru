@@ -1,0 +1,15 @@
+# Each Fibonacci number is the sum of the two before it.
+# Equations are tried from top to bottom.
+
+main = fib(30)
+
+fib(n) if n < 2 = n
+fib(n) = fib(n - 1) + fib(n - 2)
+
+# Carrying the last two numbers along is much faster, because
+# each step calls itself once, as the last thing it does.
+export fast : i64 -> i64
+fast(n) = walk(n, 0, 1)
+
+walk(0, a, _) = a
+walk(n, a, b) = walk(n - 1, b, a + b)

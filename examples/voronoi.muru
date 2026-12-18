@@ -1,0 +1,25 @@
+# Every square of a grid holds one point, somewhere in it.
+# Each pixel is coloured by the point it is nearest to.
+import noise from "noise.wasm"
+import color from "color.wasm"
+
+export pixel : (f64, f64) -> (f64, f64, f64)
+pixel(x, y) =
+  (nearest, second, id) = search(x * 7, y * 7, 0, (9, 9, 0))
+  edge = min(1, (second - nearest) * 9)
+  (r, g, b) = color.hsv(0.03 + id * 0.14, 0.75, 0.95)
+  (r * edge, g * edge, b * edge)
+
+# Looks at the 9 squares around the pixel.
+search(_, _, 9, best) = best
+search(x, y, n, best) =
+  column = i32(x) + n % 3 - 1
+  row = i32(y) + n / 3 - 1
+  dx = f64(column) + noise.random(column, row) - x
+  dy = f64(row) + noise.random(row + 50, column) - y
+  distance = sqrt(dx * dx + dy * dy)
+  search(x, y, n + 1, closer(best, distance, noise.random(column + 99, row)))
+
+closer((first, _, id), d, new) if d < first = (d, first, new)
+closer((first, second, id), d, _) if d < second = (first, d, id)
+closer(best, _, _) = best

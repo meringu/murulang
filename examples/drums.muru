@@ -1,0 +1,20 @@
+# A pattern is a number: each of its 16 bits is one step of the bar.
+import math from "math.wasm"
+import noise from "noise.wasm"
+
+export sound : f64 -> f64
+sound(t) =
+  step = i32(t * 8) & 15
+  age = math.fract(t * 8) / 8
+  play(0b1001_0010_0001_0001, step) * kick(age)
+    + play(0b0001_0000_0001_0000, step) * snare(age, t)
+    + play(0b0101_0101_0101_0101, step) * hat(age, t)
+
+play(pattern, step) = f64((pattern >> step) & 1)
+
+# The pitch of a kick drum falls quickly.
+kick(age) = math.sin(60 * age * math.tau + 5 * (1 - math.exp(-age * 40))) * math.exp(-age * 18) * 0.8
+snare(age, t) = (hiss(t) * 0.5 + math.sin(age * 180 * math.tau) * 0.3) * math.exp(-age * 22)
+hat(age, t) = hiss(t) * math.exp(-age * 90) * 0.3
+
+hiss(t) = noise.random(i32(t * 44100), 7) * 2 - 1

@@ -1,0 +1,49 @@
+# Position, speed, fuel, and how it went: 0 flying, 1 landed, 2 crashed
+type Game = ((f64, f64), (f64, f64), f64, i32)
+
+import noise from "noise.wasm"
+
+export start : Game
+start = ((0.2, 0.1), (0.0015, 0), 1, 0)
+
+# Left and right push sideways, and up slows the fall. Space starts again.
+export step : (Game, i32) -> Game
+step((_, _, _, done), keys) if done != 0 and keys & 16 != 0 = start
+step(((x, y), (vx, vy), fuel, 0), keys) =
+  power = if fuel > 0 then 1.0 else 0.0
+  left = bit(keys, 0) * power
+  right = bit(keys, 1) * power
+  up = bit(keys, 2) * power
+  new_vx = vx + (right - left) * 0.00004
+  new_vy = vy + 0.00003 - up * 0.00009
+  spent = (left + right + up * 2) * 0.0012
+  result = if y + 0.035 < ground(x) then 0 else verdict(x, vx, vy)
+  ((x + new_vx, y + new_vy), (new_vx, new_vy), max(0, fuel - spent), result)
+step(game, _) = game
+
+bit(keys, n) = f64(keys >> n & 1)
+
+verdict(x, vx, vy) if abs(x - 0.75) < 0.06 and abs(vx) < 0.0012 and vy < 0.0022 = 1
+verdict(_, _, _) = 2
+
+# Rough ground, with a flat pad
+ground(x) if abs(x - 0.75) < 0.08 = 0.85
+ground(x) = 0.78 + noise.cloudy(x * 9, 4, 4) * 0.2
+
+export draw : (Game, f64, f64) -> (f64, f64, f64)
+draw(((x, y), _, fuel, done), px, py) =
+  if craft(px - x, py - y) then hull(done)
+  else if abs(abs(px - 0.75) - 0.075) < 0.003 and py > 0.8 and py < 0.85 then (0.95, 0.6, 0.2)
+  else if py > ground(px) then (0.55, 0.55, 0.52)
+  else if py < 0.03 and px < fuel then (0.4, 0.75, 0.5)
+  else if noise.random(i32(px * 200), i32(py * 200)) > 0.997 then (0.9, 0.9, 0.8)
+  else (0.04, 0.05, 0.09)
+
+craft(dx, dy) =
+  body = dx * dx + (dy + 0.005) * (dy + 0.005) < 0.0004
+  legs = dy > 0 and dy < 0.035 and abs(abs(dx) - dy * 0.8) < 0.004
+  body or legs
+
+hull(1) = (0.5, 0.95, 0.6)
+hull(2) = (0.95, 0.35, 0.3)
+hull(_) = (0.9, 0.9, 0.95)

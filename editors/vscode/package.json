@@ -45,5 +45,5 @@
   },
   "scripts": { "package": "vsce package --no-yarn --skip-license" },
   "dependencies": { "vscode-languageclient": "^9.0.1" },
-  "devDependencies": { "@vscode/vsce": "^3.0.0" }
+  "devDependencies": { "@vscode/vsce": "^4.1.1" }
 }

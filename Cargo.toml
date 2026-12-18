@@ -1,21 +1,19 @@
-[package]
-name = "muru"
-version = "0.1.0"
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.2.0"
+edition = "2024"
 authors = ["Henry Muru Paenga <meringu@gmail.com>"]
-edition = "2021"
 
-[dependencies]
-clap = { version = "4", features = ["derive"] }
-env_logger = "0.11"
-from-pest = "0.3"
-log = "0.4"
-pest = "2"
-pest_derive = "2"
-pest-ast = "0.3"
-wat = "1"
-wasmtime-wasi = "51"
+[profile.release]
+lto = true
+codegen-units = 1
 
-[dependencies.wasmtime]
-version = "51"
-default-features = false
-features = ["cranelift", "runtime"]
+# The compiler that runs in the browser.
+[profile.web]
+inherits = "release"
+opt-level = "s"
+panic = "abort"
+strip = true

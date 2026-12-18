@@ -1,0 +1,9 @@
+[package]
+name = "murulang"
+description = "The Murulang compiler"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+
+[dev-dependencies]
+wasmtime = { version = "51", default-features = false, features = ["cranelift", "runtime"] }

@@ -1,0 +1,10 @@
+[package]
+name = "muru"
+description = "Compile and run Murulang programs"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+
+[dependencies]
+murulang = { path = "../murulang" }
+wasmtime = { version = "51", default-features = false, features = ["cranelift", "runtime"] }

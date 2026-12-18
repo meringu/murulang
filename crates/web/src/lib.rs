@@ -1,0 +1,121 @@
+//! The compiler as a WebAssembly module with a plain interface:
+//!
+//! - `alloc(n)` gives room for `n` bytes of source text.
+//! - `compile(ptr, n)` and `highlight(ptr, n)` take that text and free it. They return the address of a result: its
+//!   length in 4 bytes, then the bytes.
+//! - `release(ptr)` frees a result.
+//!
+//! The result of `compile` is the length of a JSON text in 4 bytes, that text, then the compiled module if there is one.
+
+use murulang::diag::Diag;
+use murulang::types::{FnTy, Ty};
+
+#[unsafe(no_mangle)]
+pub extern "C" fn alloc(n: usize) -> *mut u8 {
+    Box::into_raw(vec![0u8; n].into_boxed_slice()) as *mut u8
+}
+
+/// # Safety
+/// `ptr` comes from `alloc(n)` and isn't used again.
+unsafe fn take(ptr: *mut u8, n: usize) -> Vec<u8> {
+    unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(ptr, n)) }.into_vec()
+}
+
+fn give(bytes: &[u8]) -> *mut u8 {
+    let mut out = (bytes.len() as u32).to_le_bytes().to_vec();
+    out.extend_from_slice(bytes);
+    Box::into_raw(out.into_boxed_slice()) as *mut u8
+}
+
+/// # Safety
+/// `ptr` comes from `compile` or `highlight` and isn't used again.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn release(ptr: *mut u8) {
+    unsafe {
+        let n = u32::from_le_bytes(std::ptr::read(ptr as *const [u8; 4])) as usize;
+        drop(take(ptr, n + 4));
+    }
+}
+
+/// # Safety
+/// `ptr` comes from `alloc(n)` and isn't used again.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn highlight(ptr: *mut u8, n: usize) -> *mut u8 {
+    let source = String::from_utf8_lossy(&unsafe { take(ptr, n) }).into_owned();
+    give(murulang::highlight::html(&source).as_bytes())
+}
+
+/// # Safety
+/// `ptr` comes from `alloc(n)` and isn't used again.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn compile(ptr: *mut u8, n: usize) -> *mut u8 {
+    let source = String::from_utf8_lossy(&unsafe { take(ptr, n) }).into_owned();
+    let (json, wasm) = match murulang::compile(&source, &|_| None) {
+        Ok(o) => {
+            let exports: Vec<String> = o.exports.iter().map(|(n, t)| export(n, t)).collect();
+            let json = format!(
+                "{{\"ok\":true,\"diagnostics\":{},\"exports\":[{}],\"wat\":{}}}",
+                diagnostics(&source, &o.warnings),
+                exports.join(","),
+                quote(&o.wat),
+            );
+            (json, o.wasm)
+        }
+        Err(e) => (format!("{{\"ok\":false,\"diagnostics\":{}}}", diagnostics(&source, &e)), vec![]),
+    };
+    let mut out = (json.len() as u32).to_le_bytes().to_vec();
+    out.extend_from_slice(json.as_bytes());
+    out.extend_from_slice(&wasm);
+    give(&out)
+}
+
+/// Positions are given the way JavaScript counts them, in UTF-16 units.
+fn diagnostics(source: &str, ds: &[Diag]) -> String {
+    let at = |byte: usize| source[..byte.min(source.len())].encode_utf16().count();
+    let items: Vec<String> = ds
+        .iter()
+        .map(|d| {
+            let line = source[..d.span.start.min(source.len())].matches('\n').count() + 1;
+            format!(
+                "{{\"message\":{},\"help\":{},\"warning\":{},\"start\":{},\"end\":{},\"line\":{line}}}",
+                quote(&d.message),
+                d.help.as_ref().map_or("null".into(), |h| quote(h)),
+                d.warning,
+                at(d.span.start),
+                at(d.span.end),
+            )
+        })
+        .collect();
+    format!("[{}]", items.join(","))
+}
+
+fn export(name: &str, ty: &FnTy) -> String {
+    let params = match &ty.params {
+        None => "null".to_string(),
+        Some(p) => format!("[{}]", p.iter().map(type_json).collect::<Vec<_>>().join(",")),
+    };
+    let text = quote(&ty.to_string());
+    format!("{{\"name\":{},\"type\":{text},\"params\":{params},\"result\":{}}}", quote(name), type_json(&ty.result))
+}
+
+fn type_json(t: &Ty) -> String {
+    match t {
+        Ty::Tuple(ts) => format!("[{}]", ts.iter().map(type_json).collect::<Vec<_>>().join(",")),
+        t => quote(&t.to_string()),
+    }
+}
+
+fn quote(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            c if (c as u32) < 32 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}

@@ -1,0 +1,12 @@
+[package]
+name = "murulang-web"
+description = "The Murulang compiler, for the browser"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+murulang = { path = "../murulang" }

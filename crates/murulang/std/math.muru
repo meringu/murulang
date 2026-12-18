@@ -1,0 +1,128 @@
+# Mathematics. WebAssembly has no sine or logarithm, so they are worked out here.
+
+export pi : f64
+pi = 3.141592653589793
+
+export tau : f64
+tau = 6.283185307179586
+
+export e : f64
+e = 2.718281828459045
+
+export sin : f64 -> f64
+sin(x) =
+  turns = round(x / (pi / 2))
+  # pi/2 in two parts, to keep the digits that the subtraction cancels
+  r = (x - turns * 1.5707963267341256) - turns * 6.077100506506192e-11
+  quadrant(i64(turns) & 3, r)
+
+export cos : f64 -> f64
+cos(x) =
+  turns = round(x / (pi / 2))
+  r = (x - turns * 1.5707963267341256) - turns * 6.077100506506192e-11
+  quadrant((i64(turns) + 1) & 3, r)
+
+quadrant(q, r) =
+  z = r * r
+  size = if q & 1 == 0 then sine(r, z) else cosine(z)
+  if q & 2 == 0 then size else -size
+
+# Both are accurate between -pi/4 and pi/4.
+sine(r, z) =
+  r + r * z * (-0.16666666666666632 + z * (0.00833333333332249 + z * (-0.0001984126982985795
+    + z * (0.0000027557313707070068 + z * (-2.5050760253406863e-8 + z * 1.58969099521155e-10)))))
+cosine(z) =
+  1 - z / 2 + z * z * (0.0416666666666666 + z * (-0.001388888888887411 + z * (0.00002480158728947673
+    + z * (-2.7557314351390663e-7 + z * (2.087572321298175e-9 + z * -1.1359647557788195e-11)))))
+
+export tan : f64 -> f64
+tan(x) = sin(x) / cos(x)
+
+export atan : f64 -> f64
+atan(x) if x < 0 = -atan_positive(-x)
+atan(x) = atan_positive(x)
+
+atan_positive(x) if x > 2.414213562373095 = pi / 2 - atan_small(1 / x)
+atan_positive(x) if x > 0.4142135623730950 = pi / 4 + atan_small((x - 1) / (x + 1))
+atan_positive(x) = atan_small(x)
+
+# Accurate up to tan(pi/8).
+atan_small(x) =
+  z = x * x
+  top = -64.85021904942025 + z * (-122.88666844901361 + z * (-75.00855792314705
+    + z * (-16.157537187333652 + z * -0.8750608600031904)))
+  bottom = 194.5506571482614 + z * (485.3903996359137 + z * (432.88106049129027
+    + z * (165.02700983169885 + z * (24.858464901423062 + z))))
+  x + x * z * top / bottom
+
+# The angle of the point (x, y), from -pi to pi.
+export atan2 : (f64, f64) -> f64
+atan2(y, x) if x > 0 = atan(y / x)
+atan2(y, x) if x < 0 = atan(y / x) + copysign(pi, y)
+atan2(y, _) if y > 0 = pi / 2
+atan2(y, _) if y < 0 = -pi / 2
+atan2(_, _) = 0
+
+# e to the power of x
+export exp : f64 -> f64
+exp(x) if x > 709.7 = 1 / 0.0
+exp(x) if x < -745 = 0
+exp(x) =
+  n = round(x / 0.6931471805599453)
+  r = (x - n * 0.6931471803691238) - n * 1.9082149292705877e-10
+  z = r * r
+  c = r - z * (0.16666666666666602 + z * (-0.0027777777777015593 + z * (0.00006613756321437934
+    + z * (-0.0000016533902205465252 + z * 4.1381367970572385e-8))))
+  scale(1 - (r * c / (c - 2) - r), i64(n))
+
+# x * 2^n, in two steps when 2^n itself doesn't fit
+scale(x, n) if n < -1000 = x * power_of_two(n + 1000) * power_of_two(-1000)
+scale(x, n) if n > 1000 = x * power_of_two(n - 1000) * power_of_two(1000)
+scale(x, n) = x * power_of_two(n)
+power_of_two(n) = from_bits((n + 1023) << 52)
+
+# The natural logarithm
+export log : f64 -> f64
+log(x) if x < 0 = 0 / 0.0
+log(x) if x == 0 = -1 / 0.0
+log(x) if x == 1 / 0.0 = x
+log(x) if x < 2.2250738585072014e-308 = log(x * 18014398509481984) - 37.42994775023705
+log(x) =
+  bits = to_bits(x)
+  # split x into m * 2^k, with m between about 0.7 and 1.4
+  shifted = bits - 0x3fe6a09e667f3bcd
+  k = shifted >> 52
+  m = from_bits(bits - (k << 52))
+  f = m - 1
+  s = f / (2 + f)
+  z = s * s
+  r = z * (0.6666666666666735 + z * (0.3999999999940942 + z * (0.2857142874366239 + z * (0.22222198432149784
+    + z * (0.1818357216161805 + z * (0.15313837699209373 + z * 0.14798198605116586))))))
+  half = f * f / 2
+  f64(k) * 0.6931471803691238 - ((half - (s * (half + r) + f64(k) * 1.9082149292705877e-10)) - f)
+
+# x to the power of y
+export pow : (f64, f64) -> f64
+pow(_, 0) = 1
+pow(x, y) if x < 0 and y == trunc(y) =
+  size = exp(y * log(-x))
+  if y % 2 == 0 then size else -size
+pow(0, y) = if y > 0 then 0 else 1 / 0.0
+pow(x, y) = exp(y * log(x))
+
+export clamp : (f64, f64, f64) -> f64
+clamp(x, low, high) = max(low, min(high, x))
+
+# Moves from a to b as t goes from 0 to 1.
+export mix : (f64, f64, f64) -> f64
+mix(a, b, t) = a + (b - a) * t
+
+# 0 below `low`, 1 above `high`, and a smooth curve between.
+export smoothstep : (f64, f64, f64) -> f64
+smoothstep(low, high, x) =
+  t = clamp((x - low) / (high - low), 0, 1)
+  t * t * (3 - 2 * t)
+
+# The part after the decimal point; always from 0 up to 1.
+export fract : f64 -> f64
+fract(x) = x - floor(x)

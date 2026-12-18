@@ -1,0 +1,36 @@
+# Random-looking numbers that are the same every time.
+
+# A number from 0 up to 1 for each pair of whole numbers.
+export random : (i32, i32) -> f64
+random(x, y) = f64(hash(x, y) >>> 1) / 2147483648
+
+export hash : (i32, i32) -> i32
+hash(x, y) =
+  a = (x * 0x27d4eb2d) ^ (y * 0x165667b1)
+  b = (a ^ (a >>> 15)) * 0x85ebca77
+  c = (b ^ (b >>> 13)) * 0xc2b2ae3d
+  c ^ (c >>> 16)
+
+# Smooth noise from 0 to 1, with bumps about 1 apart.
+export smooth : (f64, f64) -> f64
+smooth(x, y) =
+  x0 = floor(x)
+  y0 = floor(y)
+  u = ease(x - x0)
+  v = ease(y - y0)
+  i = i32(x0)
+  j = i32(y0)
+  top = mix(random(i, j), random(i + 1, j), u)
+  bottom = mix(random(i, j + 1), random(i + 1, j + 1), u)
+  mix(top, bottom, v)
+
+ease(t) = t * t * t * (t * (t * 6 - 15) + 10)
+mix(a, b, t) = a + (b - a) * t
+
+# Smooth noise with smaller and smaller bumps added; more octaves give more detail.
+export cloudy : (f64, f64, i32) -> f64
+cloudy(x, y, octaves) = layers(x, y, octaves, 0.5, 0)
+
+layers(_, _, 0, _, total) = total
+layers(x, y, n, size, total) =
+  layers(x * 2 + 17.3, y * 2 + 9.1, n - 1, size / 2, total + smooth(x, y) * size)

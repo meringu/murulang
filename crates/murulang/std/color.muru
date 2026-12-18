@@ -1,0 +1,30 @@
+# Colours are (red, green, blue), each from 0 to 1.
+
+type Color = (f64, f64, f64)
+
+# The colour as one number, 0xRRGGBB.
+export pack : Color -> i32
+pack((r, g, b)) = byte(r) << 16 | byte(g) << 8 | byte(b)
+byte(x) = i32(max(0, min(1, x)) * 255 + 0.5)
+
+export unpack : i32 -> Color
+unpack(c) = (part(c >> 16), part(c >> 8), part(c))
+part(c) = f64(c & 255) / 255
+
+export grey : f64 -> Color
+grey(x) = (x, x, x)
+
+# Hue goes once around the rainbow from 0 to 1.
+export hsv : (f64, f64, f64) -> Color
+hsv(hue, saturation, value) =
+  (r, g, b) = rainbow(hue)
+  (value * fade(r, saturation), value * fade(g, saturation), value * fade(b, saturation))
+fade(x, saturation) = 1 - saturation + x * saturation
+
+# A fully bright colour; hue goes once around from 0 to 1.
+export rainbow : f64 -> Color
+rainbow(hue) = (ramp(hue), ramp(hue + 0.6666666666666666), ramp(hue + 0.3333333333333333))
+ramp(h) = max(0, min(1, abs((h - floor(h)) * 6 - 3) - 1))
+
+export mix : (Color, Color, f64) -> Color
+mix((a, b, c), (x, y, z), t) = (a + (x - a) * t, b + (y - b) * t, c + (z - c) * t)

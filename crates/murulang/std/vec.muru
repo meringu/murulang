@@ -1,0 +1,45 @@
+# Points and directions in space.
+
+type Vec = (f64, f64, f64)
+
+export add : (Vec, Vec) -> Vec
+add((a, b, c), (x, y, z)) = (a + x, b + y, c + z)
+
+export sub : (Vec, Vec) -> Vec
+sub((a, b, c), (x, y, z)) = (a - x, b - y, c - z)
+
+export mul : (Vec, Vec) -> Vec
+mul((a, b, c), (x, y, z)) = (a * x, b * y, c * z)
+
+export scale : (Vec, f64) -> Vec
+scale((x, y, z), k) = (x * k, y * k, z * k)
+
+export dot : (Vec, Vec) -> f64
+dot((a, b, c), (x, y, z)) = a * x + b * y + c * z
+
+export cross : (Vec, Vec) -> Vec
+cross((a, b, c), (x, y, z)) = (b * z - c * y, c * x - a * z, a * y - b * x)
+
+export length : Vec -> f64
+length(v) = sqrt(dot(v, v))
+
+# The same direction, with length 1.
+export normalize : Vec -> Vec
+normalize(v) = scale(v, 1 / length(v))
+
+# Moves from a to b as t goes from 0 to 1.
+export mix : (Vec, Vec, f64) -> Vec
+mix(a, b, t) = add(a, scale(sub(b, a), t))
+
+# The direction of v after bouncing off a surface that faces n.
+export reflect : (Vec, Vec) -> Vec
+reflect(v, n) = sub(v, scale(n, 2 * dot(v, n)))
+
+export rotate_x : (Vec, f64, f64) -> Vec
+rotate_x((x, y, z), cos, sin) = (x, y * cos - z * sin, y * sin + z * cos)
+
+export rotate_y : (Vec, f64, f64) -> Vec
+rotate_y((x, y, z), cos, sin) = (x * cos + z * sin, y, z * cos - x * sin)
+
+export rotate_z : (Vec, f64, f64) -> Vec
+rotate_z((x, y, z), cos, sin) = (x * cos - y * sin, x * sin + y * cos, z)

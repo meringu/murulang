@@ -1,5 +1,4 @@
-/target
-*.profraw
-
-examples/*.wasm
-examples/*.wast
+target/
+dist/
+node_modules/
+*.wasm

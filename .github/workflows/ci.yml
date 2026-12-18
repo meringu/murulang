@@ -1,8 +1,9 @@
 name: CI
 
-# Every branch is tested; main is also published to murulang.henare.dev.
+# Pull requests and main are tested; main is also published to murulang.henare.dev.
 on:
   push:
+    branches: [main]
   pull_request:
 
 concurrency:

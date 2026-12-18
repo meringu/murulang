@@ -44,4 +44,4 @@ node site/test/serve.mjs 8080
 ```
 
 `cargo test --workspace` checks the compiler, every example, and every program in the documentation.
-`node --test site/test/` uses the website in a browser, and needs Playwright.
+`node --test site/test/site.test.mjs` uses the website in a browser, and needs Playwright.

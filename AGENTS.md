@@ -29,4 +29,4 @@ murulang.henare.dev. `docs/reference.md` defines the language; `docs/internals.m
 `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, then
 `site/build.sh && node --test site/test/site.test.mjs`.
 
-GitHub Actions runs these on every branch, and publishes `main` to GitHub Pages at murulang.henare.dev.
+GitHub Actions runs these on pull requests and `main`, and publishes `main` to GitHub Pages at murulang.henare.dev.

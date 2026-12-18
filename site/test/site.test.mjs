@@ -1,4 +1,5 @@
-// Uses the website in a browser: node --test site/test/ (after site/build.sh)
+// Uses the website in a browser: node --test site/test/site.test.mjs (after site/build.sh)
+// SITE=https://murulang.henare.dev tests the published one instead.
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { after, before, test } from 'node:test';
@@ -8,12 +9,13 @@ const { chromium } = createRequire(import.meta.url)('playwright');
 let browser, server, url;
 
 before(async () => {
-  ({ server, url } = await serve());
+  if (process.env.SITE) url = process.env.SITE;
+  else ({ server, url } = await serve());
   browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required'] });
 });
 after(async () => {
   await browser.close();
-  server.close();
+  server?.close();
 });
 
 /** Opens a page, and fails the test if the page reports an error. */

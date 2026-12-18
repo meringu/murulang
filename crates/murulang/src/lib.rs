@@ -39,7 +39,9 @@ pub fn compile(source: &str, files: &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<
 
 /// `optimise: false` is for checking that the optimiser doesn't change results.
 pub fn compile_with(
-    source: &str, files: &dyn Fn(&str) -> Option<Vec<u8>>, optimise: bool,
+    source: &str,
+    files: &dyn Fn(&str) -> Option<Vec<u8>>,
+    optimise: bool,
 ) -> Result<Output, Vec<Diag>> {
     let program = parser::parse(source)?;
     let (modules, types, errors) = load_imports(&program, files);
@@ -88,7 +90,8 @@ pub fn compile_with(
 
 /// Reads the modules a program imports. Those that fail are left out.
 fn load_imports(
-    program: &ast::Program, files: &dyn Fn(&str) -> Option<Vec<u8>>,
+    program: &ast::Program,
+    files: &dyn Fn(&str) -> Option<Vec<u8>>,
 ) -> (Vec<wasm::Module>, Vec<ModuleTypes>, Vec<Diag>) {
     let mut errors = Vec::new();
     let mut modules = Vec::new();

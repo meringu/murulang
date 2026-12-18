@@ -43,7 +43,7 @@
       { "command": "murulang.restart", "title": "Restart Language Server", "category": "Murulang" }
     ]
   },
-  "scripts": { "package": "vsce package --no-yarn" },
+  "scripts": { "package": "vsce package --no-yarn --skip-license" },
   "dependencies": { "vscode-languageclient": "^9.0.1" },
   "devDependencies": { "@vscode/vsce": "^3.0.0" }
 }

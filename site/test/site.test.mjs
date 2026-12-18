@@ -1,0 +1,287 @@
+// Uses the website in a browser: node --test site/test/ (after site/build.sh)
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { after, before, test } from 'node:test';
+import { serve } from './serve.mjs';
+
+const { chromium } = createRequire(import.meta.url)('playwright');
+let browser, server, url;
+
+before(async () => {
+  ({ server, url } = await serve());
+  browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required'] });
+});
+after(async () => {
+  await browser.close();
+  server.close();
+});
+
+/** Opens a page, and fails the test if the page reports an error. */
+async function open(t, path, options = {}) {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, ...options });
+  const page = await context.newPage();
+  page.setDefaultTimeout(10_000);
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
+  t.after(async () => {
+    await context.close();
+    assert.deepEqual(errors, []);
+  });
+  await page.goto(url + path);
+  return page;
+}
+
+const compiled = (page) => page.waitForFunction(() => /bytes of WebAssembly/.test(document.getElementById('status').textContent));
+
+/** How many different colours a canvas shows, looking at a grid of points. */
+const colors = (canvas) =>
+  canvas.evaluate((c) => {
+    const { data } = c.getContext('2d').getImageData(0, 0, c.width, c.height);
+    const seen = new Set();
+    for (let i = 0; i < 1024; i++) {
+      const at = (Math.floor((i % 32) * c.width / 32) + Math.floor(Math.floor(i / 32) * c.height / 32) * c.width) * 4;
+      if (data[at + 3]) seen.add((data[at] << 16) | (data[at + 1] << 8) | data[at + 2]);
+    }
+    return seen.size;
+  });
+
+async function until(what, check) {
+  for (let i = 0; i < 100; i++) {
+    if (await check()) return;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  assert.fail(`never happened: ${what}`);
+}
+
+async function write(page, source) {
+  await page.fill('#source', source);
+}
+
+const see = (page, selector, text) => until(`${selector} shows ${text}`, async () => (await page.textContent(selector)).includes(text));
+
+test('every example works', async (t) => {
+  const page = await open(t, '/');
+  const ids = await page.$$eval('#example option', (all) => all.map((o) => o.value).filter(Boolean));
+  assert.ok(ids.length > 25);
+  for (const id of ids) {
+    await page.goto(`${url}/#${id}`);
+    await page.reload();
+    await compiled(page);
+    assert.equal(await page.inputValue('#example'), id);
+    assert.equal(await page.textContent('#problems'), '', id);
+    const stage = await page.isVisible('#stage');
+    if (stage) await until(`${id} draws`, async () => (await colors(page.locator('#picture'))) > 2);
+    else if (await page.isHidden('#sound')) await until(`${id} has a value`, async () => /\d/.test(await page.textContent('.value output')));
+    assert.ok(await page.isHidden('#stopped'), id);
+  }
+});
+
+test('errors are explained, and lead to their place', async (t) => {
+  const page = await open(t, '/#hello');
+  await compiled(page);
+  await write(page, 'main = 1 + size\n');
+  await see(page, '#problems', 'Line 1');
+  assert.equal(await page.locator('.marks mark.error').textContent(), 'size');
+  assert.ok(await page.isVisible('#stage'), 'the last picture stays');
+  await page.click('#problems button');
+  assert.equal(await page.evaluate(() => getSelection().toString() || source.value.slice(source.selectionStart, source.selectionEnd)), 'size');
+  await write(page, 'main = 1 + 2\n');
+  await see(page, '#values', '3');
+  assert.ok(await page.isHidden('#stage'));
+});
+
+test('programs that never end are stopped', async (t) => {
+  const page = await open(t, '/#hello');
+  await compiled(page);
+  await write(page, 'main = forever(0)\n\nforever : i32 -> i32\nforever(n) = forever(n + 1)\n');
+  await see(page, '.value', 'more than 5 seconds');
+  await write(page, 'main = deep(0)\n\ndeep : f64 -> f64\ndeep(n) = 1 + deep(n + 1)\n');
+  await see(page, '.value', 'ran out of stack');
+  await write(page, 'main = divide(1, 0)\n\ndivide : (i32, i32) -> i32\ndivide(a, b) = a / b\n');
+  await see(page, '.value', 'divided a whole number by zero');
+  await write(page, 'main = 7\n');
+  await until('it recovers', async () => (await page.textContent('.value output')) === '7');
+});
+
+test('functions can be called', async (t) => {
+  const page = await open(t, '/#hello');
+  await compiled(page);
+  await write(page, 'export power : (i64, i32) -> i64\npower(_, 0) = 1\npower(x, n) = x * power(x, n - 1)\n\nexport flip : (bool, (f64, f64)) -> (f64, (f64, bool))\nflip(b, (x, y)) = (y, (x, not b))\n');
+  const power = page.locator('.call', { hasText: 'power' });
+  await power.locator('input').nth(0).fill('3');
+  await power.locator('input').nth(1).fill('39');
+  await power.locator('button').click();
+  await see(page, '.call output', '4052555153018976267');
+  await power.locator('input').nth(0).fill('1.5');
+  await power.locator('button').click();
+  await see(page, '.call output', 'isn’t a whole number');
+  const flip = page.locator('.call', { hasText: 'flip' });
+  await flip.locator('input').nth(0).fill('2.5');
+  await flip.locator('input').nth(1).fill('-4');
+  await flip.locator('button').click();
+  await until('flip', async () => (await flip.locator('output').textContent()).startsWith('(-4, (2.5, false))'));
+});
+
+test('games listen to keys and buttons', async (t) => {
+  const page = await open(t, '/#hello');
+  await compiled(page);
+  await write(page, 'export start : f64\nstart = 0.5\n\nexport step : (f64, i32) -> f64\nstep(x, keys) = x + f64(keys >> 1 & 1) * 0.01 - f64(keys & 1) * 0.01\n\nexport draw : (f64, f64, f64) -> i32\ndraw(at, x, _) = if x < at then 0xffffff else 0x000000\n');
+  const edge = () =>
+    page.locator('#picture').evaluate((c) => {
+      const { data } = c.getContext('2d').getImageData(0, 0, c.width, 1);
+      let n = 0;
+      while (n < c.width && data[n * 4]) n++;
+      return n / c.width;
+    });
+  await until('it starts', async () => Math.abs((await edge()) - 0.5) < 0.01);
+  await page.focus('#picture');
+  await page.keyboard.down('ArrowRight');
+  await until('right moves it', async () => (await edge()) > 0.7);
+  await page.keyboard.up('ArrowRight');
+  const left = page.getByRole('button', { name: 'Left' });
+  await left.hover();
+  await page.mouse.down();
+  await until('left moves it back', async () => (await edge()) < 0.6);
+  await page.mouse.up();
+  await page.click('#pause');
+  assert.equal(await page.textContent('#pause'), 'Play');
+  const still = await edge();
+  await page.waitForTimeout(200);
+  assert.equal(await edge(), still);
+  await page.click('#restart');
+  await until('it starts again', async () => Math.abs((await edge()) - 0.5) < 0.01);
+  assert.equal(await page.textContent('#pause'), 'Pause');
+});
+
+test('sound plays, and changes while it plays', async (t) => {
+  const page = await open(t, '/#melody');
+  await compiled(page);
+  await page.click('#listen');
+  assert.equal(await page.textContent('#listen'), 'Stop sound');
+  const loud = () =>
+    page.locator('#wave').evaluate((c) => {
+      // Anything drawn away from the middle
+      const { data } = c.getContext('2d').getImageData(0, 0, c.width, c.height / 2 - 4);
+      return data.some((v) => v);
+    });
+  await until('a wave shows', loud);
+  await write(page, 'export sound : f64 -> f64\nsound(_) = 0\n');
+  await until('it is silent', async () => !(await loud()));
+  assert.equal(await page.textContent('#listen'), 'Stop sound');
+  await write(page, 'main = 1\n');
+  await until('it ends with the program', () => page.isHidden('#sound'));
+});
+
+test('the editor works from the keyboard', async (t) => {
+  const page = await open(t, '/#hello');
+  await compiled(page);
+  await write(page, '');
+  await page.focus('#source');
+  await page.keyboard.type('main =');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('a = 20');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('a * 2');
+  assert.equal(await page.inputValue('#source'), 'main =\n  a = 20\n  a * 2');
+  await see(page, '#values', '40');
+  await page.keyboard.press('Control+Home');
+  await page.keyboard.press('Tab');
+  assert.ok((await page.inputValue('#source')).startsWith('  main'));
+  await page.keyboard.press('Shift+Tab');
+  assert.ok((await page.inputValue('#source')).startsWith('main'));
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Tab');
+  assert.notEqual(await page.evaluate(() => document.activeElement.id), 'source');
+
+  await page.focus('#tab-output');
+  await page.keyboard.press('ArrowRight');
+  assert.equal(await page.getAttribute('#tab-wat', 'aria-selected'), 'true');
+  assert.match(await page.textContent('#wat'), /i32\.const 40/);
+});
+
+test('types show on hover', async (t) => {
+  const page = await open(t, '/#hello');
+  await compiled(page);
+  await write(page, 'import math from "math.wasm"\n\nmain = math.sqrt2\n');
+  await write(page, 'import math from "math.wasm"\n\nmain = math.sin(1)\n');
+  const box = await page.locator('#source').boundingBox();
+  await until('the tip', async () => {
+    const width = await page.evaluate(() => {
+      const c = document.createElement('canvas').getContext('2d');
+      c.font = getComputedStyle(source).font;
+      return c.measureText('0').width;
+    });
+    await page.mouse.move(box.x + 8 + width * 13.5, box.y + 12 + 21.7 * 2.5 + Math.random());
+    return (await page.locator('#tip').textContent()).includes('f64 -> f64');
+  });
+});
+
+test('links hold the program, and work is kept', async (t) => {
+  const page = await open(t, '/#hello', { permissions: ['clipboard-read', 'clipboard-write'] });
+  await compiled(page);
+  const source = '# “Tēnā koe” 🎉\nmain = 12345\n';
+  await write(page, source);
+  await page.click('#share');
+  const link = await page.evaluate(() => navigator.clipboard.readText());
+  assert.match(link, /#code=[\w-]+$/);
+  await page.goto(`${url}/learn.html`);
+  await page.goto(url);
+  await see(page, '#values', '12345');
+  assert.equal(await page.inputValue('#source'), source);
+  await page.evaluate(() => localStorage.clear());
+  await page.goto(`${url}/learn.html`);
+  await page.goto(link);
+  await see(page, '#values', '12345');
+  assert.equal(await page.inputValue('#source'), source);
+});
+
+test('every link leads somewhere', async (t) => {
+  const page = await open(t, '/');
+  const pages = new Map();
+  const links = new Set(['/']);
+  for (const link of links) {
+    const [path] = link.split('#');
+    if (pages.has(path)) continue;
+    const response = await page.goto(url + path);
+    assert.equal(response.status(), 200, link);
+    pages.set(path, await page.$$eval('[id]', (all) => all.map((e) => e.id)));
+    for (const href of await page.$$eval('a[href]', (all) => all.map((a) => a.href))) {
+      if (href.startsWith(url)) links.add(href.slice(url.length));
+    }
+  }
+  assert.ok(pages.size >= 9);
+  const examples = Object.keys(await (await fetch(`${url}/examples.json`)).json());
+  for (const link of links) {
+    const [path, hash] = link.split('#');
+    if (!hash || (path === '/' && (hash.startsWith('code=') || examples.includes(hash)))) continue;
+    assert.ok(pages.get(path).includes(hash), `nothing is called #${hash} on ${path}`);
+  }
+});
+
+test('the documentation draws its pictures', async (t) => {
+  for (const path of ['/learn.html', '/playground.html', '/examples.html']) {
+    const page = await open(t, path);
+    const canvases = await page.locator('canvas').all();
+    assert.ok(canvases.length > 2);
+    for (const canvas of canvases) {
+      await canvas.scrollIntoViewIfNeeded();
+      await until(`a picture on ${path}`, async () => (await colors(canvas)) > 1);
+    }
+  }
+});
+
+test('the result stays in view beside a long program', async (t) => {
+  const page = await open(t, '/#breakout');
+  await compiled(page);
+  assert.ok(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight));
+});
+
+test('nothing is too wide for a phone', async (t) => {
+  const page = await open(t, '/', { viewport: { width: 360, height: 740 }, hasTouch: true, isMobile: true });
+  for (const path of ['/', '/#breakout', '/#gcd', '/examples.html', '/learn.html', '/reference.html', '/libraries.html', '/playground.html', '/javascript.html', '/editors.html', '/internals.html']) {
+    await page.goto(url + path);
+    await page.waitForTimeout(200);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), path);
+  }
+});

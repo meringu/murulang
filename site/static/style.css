@@ -19,6 +19,7 @@
   --word: var(--word-l); --type: var(--type-l); --number: var(--number-l); --name: var(--name-l); --note: var(--note-l);
   color-scheme: light dark;
   accent-color: var(--accent);
+  --sans: system-ui, sans-serif;
   --mono: ui-monospace, "SF Mono", "Cascadia Code", Menlo, Consolas, "Liberation Mono", monospace;
 }
 @media (prefers-color-scheme: dark) {
@@ -39,7 +40,7 @@ body {
   flex-direction: column;
   background: var(--page);
   color: var(--ink);
-  font: 1rem/1.6 system-ui, sans-serif;
+  font: 1rem/1.6 var(--sans);
 }
 a { color: var(--accent); text-underline-offset: 0.15em; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -170,7 +171,7 @@ i.o { color: var(--soft); }
   font-size: 0.8125rem;
   pointer-events: none;
 }
-.tip p { margin: 0.25rem 0 0; font-family: system-ui, sans-serif; color: var(--soft); }
+.tip p { margin: 0.25rem 0 0; font-family: var(--sans); color: var(--soft); }
 .here { margin: 0.35rem 0 0; min-block-size: 1.5rem; color: var(--soft); font-size: 0.875rem; overflow-wrap: anywhere; }
 .problems { margin: 0; padding: 0; list-style: none; max-block-size: 10rem; overflow: auto; }
 .problems button {
@@ -190,6 +191,7 @@ i.o { color: var(--soft); }
 [role="tabpanel"] { flex: 1; min-block-size: 0; overflow: auto; padding-block-start: 0.5rem; }
 .stage canvas { display: block; inline-size: min(100%, 40rem, max(16rem, 100dvb - 16rem)); aspect-ratio: 1; border-radius: 0.5rem; background: #000; touch-action: manipulation; }
 .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-block: 0.5rem; min-block-size: 2.25rem; color: var(--soft); font-size: 0.875rem; }
+.hint { margin: 0; color: var(--soft); font-size: 0.875rem; }
 .keys { display: inline-flex; gap: 0.25rem; }
 .keys button { min-inline-size: 2.75rem; min-block-size: 2.75rem; touch-action: none; user-select: none; -webkit-user-select: none; }
 .sound { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem; padding: 1rem; border: 1px solid var(--line); border-radius: 0.5rem; background: var(--panel); }
@@ -208,7 +210,11 @@ i.o { color: var(--soft); }
 #wat pre { margin: 0; font-size: 0.8125rem; line-height: 1.5; }
 @media (min-width: 56rem) {
   body:has(.play) { block-size: 100dvb; }
-  .panes { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .play .panes { min-block-size: 0; grid-template: minmax(0, 1fr) / minmax(0, 1fr) minmax(0, 1fr); }
+  .editor { min-block-size: 0; }
+}
+@media (max-width: 55.99rem) {
+  .editor { max-block-size: 55dvb; }
 }
 @media (pointer: coarse) {
   .editor { font-size: 1rem; }

@@ -1,10 +1,16 @@
 //! Brings functions from other compiled modules into this one.
 
-use crate::ir::{Body, E, Func, FnId, if_, let_, op1, op2};
+use crate::ir::{Body, E, FnId, Func, if_, let_, op1, op2};
 use crate::wasm::{Code, Instr, Module, ValTy, op};
 
 /// Adds `name` and everything it calls to `funcs`. `placed` remembers where this module's functions already are.
-pub fn link(module: &Module, prefix: &str, name: &str, placed: &mut [Option<FnId>], funcs: &mut Vec<Func>) -> Option<FnId> {
+pub fn link(
+    module: &Module,
+    prefix: &str,
+    name: &str,
+    placed: &mut [Option<FnId>],
+    funcs: &mut Vec<Func>,
+) -> Option<FnId> {
     let start = module.funcs.iter().position(|f| f.export.as_deref() == Some(name))?;
     let mut queue = vec![start];
     let mut added = Vec::new();

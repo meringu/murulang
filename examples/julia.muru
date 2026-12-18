@@ -4,8 +4,8 @@ import math from "math.wasm"
 
 export pixel : (f64, f64, f64, f64, f64) -> (f64, f64, f64)
 pixel(x, y, time, mx, my) =
-  cx = mx * 1.2 - 1.15 + math.sin(time * 0.4) * 0.03
-  cy = my * 1.2 - 0.45 + math.cos(time * 0.3) * 0.03
+  cx = mx * 1.2 - 1 + math.sin(time * 0.4) * 0.03
+  cy = my * 1.2 + math.cos(time * 0.3) * 0.03
   escape(cx, cy, x * 3 - 1.5, y * 3 - 1.5, 0)
 
 escape(_, _, _, _, 90) = (0.05, 0.03, 0.1)

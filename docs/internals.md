@@ -1,0 +1,139 @@
+# How it works
+
+The compiler is written in Rust and has no dependencies. It runs on the command line, and in the playground it is itself
+a WebAssembly module.
+
+## From text to WebAssembly
+
+1. **Parse.** The lexer turns indentation into blocks, and the parser builds a tree of equations.
+2. **Check.** Type inference gives every expression one type. A second check proves that the equations of each function
+   cover every argument, and names a missing case if they don't.
+3. **Lower.** Equations, guards and patterns become plain `if` expressions on WebAssembly values. Tuples disappear here:
+   a function that takes a pair becomes one that takes two values.
+4. **Optimise.** Described below.
+5. **Generate.** Expressions become instructions, and self-calls become loops.
+
+Try it: write something in the [playground](/) and open the WebAssembly tab.
+
+## What purity buys
+
+A Murulang function can only compute a value. It can't print, remember, or change anything. That gives the optimiser
+freedom that a compiler for C or JavaScript has to prove first, every time:
+
+- A call whose result isn't used can go.
+- Two equal calls can become one.
+- A function can be copied into its caller, and its arguments moved to where they are used.
+- `n + sum(n - 1)` can be added up in another order, so that it needs no stack.
+
+It is also why the playground can split a picture between several workers without any coordination.
+
+## The optimiser
+
+It repeats these until nothing changes:
+
+- **Simplify**: do arithmetic on known values, remove branches that are never taken, and drop work without effect, such as
+  adding 0 to a whole number. Floating-point rules are kept exactly, so `x + 0.0` stays.
+- **Inline**: replace calls of small functions, and of functions used once, by their bodies.
+- **Share**: compute equal expressions once.
+- **Drop**: leave out functions that no export needs.
+
+A test makes 600 random programs, compiles each with and without the optimiser, and checks that the answers are the same.
+
+## Recursion without a stack
+
+This function calls itself last:
+
+```muru
+export sum : (i32, i32) -> i32
+sum(0, total) = total
+sum(n, total) = sum(n - 1, total + n)
+```
+
+The call becomes new values for the parameters and a jump to the start. That works for any function.
+
+This one doesn't call itself last, because the addition comes after the call:
+
+```muru
+export sum : i32 -> i32
+sum(0) = 0
+sum(n) = n + sum(n - 1)
+```
+
+Whole-number addition gives the same answer in any order, even when it overflows. So the compiler adds a hidden total, and
+gets the same loop:
+
+```
+(func $sum (param i32) (result i32)
+  (local i32)                 ;; the total, which starts at 0
+  loop (result i32)
+    local.get 0
+    if (result i32)
+      local.get 1
+      local.get 0
+      i32.add
+      local.set 1             ;; total = total + n
+      local.get 0
+      i32.const 1
+      i32.sub
+      local.set 0             ;; n = n - 1
+      br 1
+    else
+      local.get 1
+    end
+  end)
+```
+
+Multiplication works the same way. Floating-point addition doesn't, since its rounding depends on the order, so there the
+stack is used.
+
+Functions that tail-call each other use the `return_call` instruction.
+
+## Modules that know their types
+
+WebAssembly knows `i32` and `f64`, but not that three `f64` values are a colour, or that an `i32` is a `bool`. So the
+compiler adds a custom section called `murulang`, which other tools ignore:
+
+```
+mix : ((f64, f64, f64), (f64, f64, f64), f64) -> (f64, f64, f64)
+pack : ((f64, f64, f64)) -> i32
+```
+
+An import reads that section and checks your calls against it. Then the functions you use are copied into your module,
+rather than being looked up when it runs. Functions without loops are turned back into expressions first, so even a call
+into a compiled library can be inlined and simplified.
+
+This is closer to a static library than to a `.dll` or `.so` file. The price is that two modules that use the same library
+each have a copy. For functions this small the copy is usually smaller than the code that would connect them.
+
+## Is it fast?
+
+Two small benchmarks, run in Node 26 on the same computer. Less is better.
+
+| `fib(38)` | Time | Size |
+|---|---|---|
+| Murulang | 61 ms | 114 bytes |
+| WebAssembly written by hand | 104 ms | 76 bytes |
+| AssemblyScript | 104 ms | 90 bytes |
+| Murulang before version 0.2 | 145 ms | 303 bytes |
+
+| Adding 1 to 5000, 20,000 times | Time | Size |
+|---|---|---|
+| Murulang, `n + sum(n - 1)` | 23 ms | 104 bytes |
+| Murulang, with a tail call | 24 ms | 105 bytes |
+| A WebAssembly loop written by hand | 24 ms | 80 bytes |
+| Murulang before version 0.2 | 158 ms | 295 bytes |
+
+`fib` wins because of the hidden total: one of its two calls becomes a loop, so it makes half as many calls. The
+hand-written version is the direct translation; by making the same change by hand you would get the same speed. The second
+table is what to expect in general, which is the speed of a good hand-written loop.
+
+Around 35 bytes of each module are the section with its types.
+
+The programs are in the `bench` folder of the [repository](https://github.com/meringu/murulang).
+
+## What is missing
+
+- **Arrays, strings and records.** Every value is a number or a fixed group of numbers, and no program uses memory.
+- **Functions as values**, and functions that work on more than one type.
+- **Imports from other languages.** A module from Rust or C doesn't carry Murulang types. A file that declares them could
+  make this possible.

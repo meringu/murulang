@@ -1,7 +1,7 @@
 //! Makes the program smaller and faster. Everything here relies on functions being pure: work may be moved, merged or
 //! dropped without anyone noticing.
 
-use crate::ir::{Body, Const, E, Func, FnId, Local, if_, let_, op1, op2, truth};
+use crate::ir::{Body, Const, E, FnId, Func, Local, if_, let_, op1, op2, truth};
 use crate::wasm::{Instr, op};
 use std::collections::HashMap;
 
@@ -233,7 +233,8 @@ fn simplify_let(mut ls: Vec<Local>, v: E, mut b: E, locals: &Types, results: &Re
         }
     } else if ls.iter().all(|l| uses(&b, *l) == 0) {
         return b;
-    } else if matches!(&b, E::Multi(items) if items.iter().eq(ls.iter().map(|l| E::Local(*l)).collect::<Vec<_>>().iter())) {
+    } else if matches!(&b, E::Multi(items) if items.iter().eq(ls.iter().map(|l| E::Local(*l)).collect::<Vec<_>>().iter()))
+    {
         return v;
     }
     let_(ls, v, b)
@@ -262,10 +263,10 @@ fn zero32() -> E {
 }
 
 fn simplify_op1(o: u16, a: E) -> E {
-    if let E::Const(c) = a {
-        if let Some(v) = eval1(o, c) {
-            return E::Const(v);
-        }
+    if let E::Const(c) = a
+        && let Some(v) = eval1(o, c)
+    {
+        return E::Const(v);
     }
     if o == op::I32_EQZ {
         match a {
@@ -308,10 +309,10 @@ fn float(e: &E) -> Option<f64> {
 }
 
 fn simplify_op2(o: u16, a: E, b: E) -> E {
-    if let (E::Const(x), E::Const(y)) = (&a, &b) {
-        if let Some(v) = eval2(o, *x, *y) {
-            return E::Const(v);
-        }
+    if let (E::Const(x), E::Const(y)) = (&a, &b)
+        && let Some(v) = eval2(o, *x, *y)
+    {
+        return E::Const(v);
     }
     let (a, b) = if op::commutes(o) && matches!(a, E::Const(_)) { (b, a) } else { (a, b) };
     let wide = matches!(b, E::Const(Const::I64(_)));
@@ -330,22 +331,21 @@ fn simplify_op2(o: u16, a: E, b: E) -> E {
         }
         // (x + 1) + 2, and the same with minus.
         let (add, sub) = if wide { (0x7c, 0x7d) } else { (0x6a, 0x6b) };
-        if o == add || o == sub {
-            if let E::Op2(inner, x, y) = &a {
-                if let (Some(m), true) = (int(y), *inner == add || *inner == sub) {
-                    let signed = |o: u16, v: i64| if o == add { v } else { v.wrapping_neg() };
-                    let mut total = signed(*inner, m).wrapping_add(signed(o, n));
-                    if !wide {
-                        total = total as i32 as i64;
-                    }
-                    let x = (**x).clone();
-                    return match total {
-                        0 => x,
-                        t if t < 0 && t != i64::MIN && (wide || t != i32::MIN as i64) => op2(sub, x, constant(-t)),
-                        t => op2(add, x, constant(t)),
-                    };
-                }
+        if (o == add || o == sub)
+            && let E::Op2(inner, x, y) = &a
+            && let (Some(m), true) = (int(y), *inner == add || *inner == sub)
+        {
+            let signed = |o: u16, v: i64| if o == add { v } else { v.wrapping_neg() };
+            let mut total = signed(*inner, m).wrapping_add(signed(o, n));
+            if !wide {
+                total = total as i32 as i64;
             }
+            let x = (**x).clone();
+            return match total {
+                0 => x,
+                t if t < 0 && t != i64::MIN && (wide || t != i32::MIN as i64) => op2(sub, x, constant(-t)),
+                t => op2(add, x, constant(t)),
+            };
         }
     }
     if let Some(v) = float(&b) {
@@ -489,8 +489,8 @@ macro_rules! eval_float {
             2 => a * b,
             3 => a / b,
             // The sign of zero differs between languages, so equal values are left alone.
-            4 if a < b || a > b => a.min(b),
-            5 if a < b || a > b => a.max(b),
+            4 if a != b && !a.is_nan() && !b.is_nan() => a.min(b),
+            5 if a != b && !a.is_nan() && !b.is_nan() => a.max(b),
             6 if !b.is_nan() => a.copysign(b),
             _ => return None,
         };

@@ -67,8 +67,13 @@ fn examples_compile_small() {
 fn numeric_examples_are_right() {
     let runner = Runner::new();
     let cases = [
-        ("fibonacci", "832040"), ("gcd", "21"), ("primes", "9592"), ("queens", "92"),
-        ("collatz", "77031 351"), ("easter", "3 28"), ("root", "1.414213562373095"),
+        ("fibonacci", "832040"),
+        ("gcd", "21"),
+        ("primes", "9592"),
+        ("queens", "92"),
+        ("collatz", "77031 351"),
+        ("easter", "3 28"),
+        ("root", "1.414213562373095"),
     ];
     for (name, want) in cases {
         let source = fs::read_to_string(folder("examples").join(format!("{name}.muru"))).unwrap();

@@ -246,10 +246,16 @@ fn check_program<'a>(program: &'a Program, c: &mut Checker<'a>) -> Result<Checke
                         1 => "1 argument".to_string(),
                         n => format!("{n} arguments"),
                     };
-                    let d = Diag::error(s.span, format!(
-                        "this type has {}, but the equations have {}", count(&sig), count(&ty)));
+                    let d = Diag::error(
+                        s.span,
+                        format!("this type has {}, but the equations have {}", count(&sig), count(&ty)),
+                    );
                     let pair = matches!(&sig.params, Some(p) if p.len() > 1) && count(&ty) == "1 argument";
-                    errors.push(if pair { d.help("for one argument that is a tuple, write `((a, b)) -> c`") } else { d });
+                    errors.push(if pair {
+                        d.help("for one argument that is a tuple, write `((a, b)) -> c`")
+                    } else {
+                        d
+                    });
                 }
                 Err(d) => errors.push(d),
             }
@@ -265,8 +271,10 @@ fn check_program<'a>(program: &'a Program, c: &mut Checker<'a>) -> Result<Checke
     if let Some(&i) = c.by_name.get("main") {
         let e = groups[i].equations[0];
         if e.params.is_some() {
-            errors.push(Diag::error(e.span, "`main` doesn't take arguments")
-                .help("use another name, with `export`, for a function that takes arguments"));
+            errors.push(
+                Diag::error(e.span, "`main` doesn't take arguments")
+                    .help("use another name, with `export`, for a function that takes arguments"),
+            );
         }
     }
     if !errors.is_empty() {
@@ -314,11 +322,11 @@ fn check_program<'a>(program: &'a Program, c: &mut Checker<'a>) -> Result<Checke
         }
     }
     for (number, ty, span) in &c.literals {
-        if let Some(ty) = c.solver.finish(ty) {
-            if !fits(*number, &ty) {
-                let d = Diag::error(*span, format!("this number doesn't fit in `{ty}`"));
-                errors.push(if ty == Ty::I32 { d.help("`i64` holds larger numbers") } else { d });
-            }
+        if let Some(ty) = c.solver.finish(ty)
+            && !fits(*number, &ty)
+        {
+            let d = Diag::error(*span, format!("this number doesn't fit in `{ty}`"));
+            errors.push(if ty == Ty::I32 { d.help("`i64` holds larger numbers") } else { d });
         }
     }
     if !errors.is_empty() {
@@ -387,7 +395,12 @@ fn fits(number: Number, ty: &Ty) -> bool {
 
 /// Reports missing cases, and drops the ones that can never be reached.
 fn match_cases(
-    cases: &mut Vec<TCase>, tys: &[Ty], span: Span, what: &str, errors: &mut Vec<Diag>, warnings: &mut Vec<Diag>,
+    cases: &mut Vec<TCase>,
+    tys: &[Ty],
+    span: Span,
+    what: &str,
+    errors: &mut Vec<Diag>,
+    warnings: &mut Vec<Diag>,
 ) {
     let mut rows: Vec<Vec<TPat>> = Vec::new();
     cases.retain(|case| {
@@ -460,14 +473,16 @@ impl Checker<'_> {
         match t {
             TypeExpr::Tuple(parts) if parts.len() == 1 => self.type_expr(&parts[0]),
             TypeExpr::Tuple(parts) => Ok(Ty::Tuple(parts.iter().map(|p| self.type_expr(p)).collect::<Res<_>>()?)),
-            TypeExpr::Name(name, span) => Ty::from_name(name).or_else(|| self.aliases.get(name).cloned()).ok_or_else(|| {
-                let d = Diag::error(*span, format!("there is no type called `{name}`"));
-                match name.as_str() {
-                    "int" => d.help("whole numbers are `i32` or `i64`"),
-                    "float" => d.help("floating-point numbers are `f32` or `f64`"),
-                    _ => d,
-                }
-            }),
+            TypeExpr::Name(name, span) => {
+                Ty::from_name(name).or_else(|| self.aliases.get(name).cloned()).ok_or_else(|| {
+                    let d = Diag::error(*span, format!("there is no type called `{name}`"));
+                    match name.as_str() {
+                        "int" => d.help("whole numbers are `i32` or `i64`"),
+                        "float" => d.help("floating-point numbers are `f32` or `f64`"),
+                        _ => d,
+                    }
+                })
+            }
         }
     }
 
@@ -685,7 +700,13 @@ impl Checker<'_> {
 
     /// `args` is None when the name is used without parentheses.
     fn call(
-        &mut self, module: Option<&str>, name: &str, span: Span, args: Option<&[Expr]>, whole: Span, scope: &mut Scope,
+        &mut self,
+        module: Option<&str>,
+        name: &str,
+        span: Span,
+        args: Option<&[Expr]>,
+        whole: Span,
+        scope: &mut Scope,
     ) -> Res<TExpr> {
         let shown = module.map_or(name.to_string(), |m| format!("{m}.{name}"));
         let (target, ty) = match module {
@@ -755,14 +776,21 @@ impl Checker<'_> {
 
     fn args(&mut self, name: &str, params: &[Ty], args: &[Expr], span: Span, scope: &mut Scope) -> Res<Vec<TExpr>> {
         if params.len() != args.len() {
-            return Err(Diag::error(span, format!(
-                "`{name}` takes {}, but this call has {}", count(params.len()), args.len())));
+            return Err(Diag::error(
+                span,
+                format!("`{name}` takes {}, but this call has {}", count(params.len()), args.len()),
+            ));
         }
         args.iter().zip(params).map(|(a, p)| self.expr_of(a, p, scope)).collect()
     }
 
     fn builtin(
-        &mut self, b: &(&'static str, usize, Kind), span: Span, args: Option<&[Expr]>, whole: Span, scope: &mut Scope,
+        &mut self,
+        b: &(&'static str, usize, Kind),
+        span: Span,
+        args: Option<&[Expr]>,
+        whole: Span,
+        scope: &mut Scope,
     ) -> Res<TExpr> {
         let &(name, arity, kind) = b;
         let Some(args) = args else {

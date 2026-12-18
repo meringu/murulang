@@ -75,7 +75,10 @@ fn conditions() {
     main_is("main = if 1 < 2 then 10 else 20", "10");
     main_is("main =\n  if 2 < 1 then 10\n  else if 1 == 1 then 20\n  else 30", "20");
     main_is("main =\n  if true\n    then 1\n    else 2", "1");
-    main_is("f(x) =\n  if x > 1 then\n    y = x * 2\n    y + 1\n  else\n    z = x\n    z - 1\nmain = f(5) * 100 + f(1)", "1100");
+    main_is(
+        "f(x) =\n  if x > 1 then\n    y = x * 2\n    y + 1\n  else\n    z = x\n    z - 1\nmain = f(5) * 100 + f(1)",
+        "1100",
+    );
 }
 
 #[test]
@@ -102,7 +105,10 @@ fn blocks() {
 fn tuples() {
     main_is("main = swap((1, 2.5))\nswap((a, b)) = (b, a)", "2.5 1");
     main_is("main =\n  ((a, b), c) = f(1)\n  a + b * c\nf(x) = ((x, x + 1), x + 2)", "7");
-    main_is("type P = (i32, i32)\nadd : (P, P) -> P\nadd((a, b), (c, d)) = (a + c, b + d)\nmain = add((1, 2), (3, 4))", "4 6");
+    main_is(
+        "type P = (i32, i32)\nadd : (P, P) -> P\nadd((a, b), (c, d)) = (a + c, b + d)\nmain = add((1, 2), (3, 4))",
+        "4 6",
+    );
     main_is("main = if 1 < 2 then (1, 2) else (3, 4)", "1 2");
     main_is("f(n) if n > 3 = (n, n)\nf(n) = (0, n)\nmain = f(4)", "4 4");
     main_is("main = f((1, (2, 3)))\nf((0, _)) = 1\nf((_, (2, x))) = x\nf(_) = 9", "3");
@@ -116,7 +122,10 @@ fn matches() {
     main_is("f(x) = 1 + (match x\n  0 -> 1\n  _ -> 2)\nmain = f(0)", "2");
     main_is("g(a, b) = a * 10 + b\nmain = g(if true then\n    x = 1\n    x + 1\n  else 3, 4)", "24");
     main_is("main =\n  match 1 == 1\n    true -> 1\n    false -> 2", "1");
-    main_is("f(a, b) =\n  match a\n    0 ->\n      match b\n        0 -> 1\n        _ -> 2\n    _ -> 3\nmain = f(0, 0) * 100 + f(0, 1) * 10 + f(1, 0)", "123");
+    main_is(
+        "f(a, b) =\n  match a\n    0 ->\n      match b\n        0 -> 1\n        _ -> 2\n    _ -> 3\nmain = f(0, 0) * 100 + f(0, 1) * 10 + f(1, 0)",
+        "123",
+    );
 }
 
 #[test]
@@ -133,23 +142,38 @@ fn builtins() {
 #[test]
 fn tail_calls_do_not_use_the_stack() {
     main_is("main = count(10000000, 0)\ncount(0, a) = a\ncount(n, a) = count(n - 1, a + 1)", "10000000");
-    main_is("main = if even(3000001) then 1 else 0\neven(0) = true\neven(n) = odd(n - 1)\nodd(0) = false\nodd(n) = even(n - 1)", "0");
+    main_is(
+        "main = if even(3000001) then 1 else 0\neven(0) = true\neven(n) = odd(n - 1)\nodd(0) = false\nodd(n) = even(n - 1)",
+        "0",
+    );
     main_is("main = sum(10000000)\nsum : i32 -> i64\nsum(0) = 0\nsum(n) = i64(n) + sum(n - 1)", "50000005000000");
     main_is("main = pow3(1000000)\npow3(0) = 1\npow3(n) = 3 * pow3(n - 1)", "-431905535");
     main_is("main = f(3000000)\nf(n) if n % 2 == 0 and n > 0 = 1 + f(n - 1)\nf(0) = 5\nf(n) = f(n - 1)", "1500005");
-    main_is("main = f(1000000, 1)\nf((0 | -1), a) = a\nf(n, a) =\n  b = a + n\n  if b > 100 then f(n - 2, b - 100) else f(n - 1, b)", "1931741279");
+    main_is(
+        "main = f(1000000, 1)\nf((0 | -1), a) = a\nf(n, a) =\n  b = a + n\n  if b > 100 then f(n - 2, b - 100) else f(n - 1, b)",
+        "1931741279",
+    );
     // Arguments swap places, so they can't be stored one by one.
     main_is("main = gcd(1071, 462)\ngcd(a, 0) = a\ngcd(a, b) = gcd(b, a % b)", "21");
     main_is("main = turn(3, 1, 2)\nturn(0, a, b) = a * 10 + b\nturn(n, a, b) = turn(n - 1, b, a)", "21");
-    main_is("step((a, b)) = (b, a + b)\nrun(0, s) = s\nrun(n, s) = run(n - 1, step(s))\nmain = run(1000000, (0, 1))", "1884755131 48392605");
+    main_is(
+        "step((a, b)) = (b, a + b)\nrun(0, s) = s\nrun(n, s) = run(n - 1, step(s))\nmain = run(1000000, (0, 1))",
+        "1884755131 48392605",
+    );
 }
 
 #[test]
 fn modules() {
-    main_is("import math from \"math.wasm\"\nmain = math.sin(math.pi / 6) |> near()\nnear(x) = abs(x - 0.5) < 1e-15", "1");
+    main_is(
+        "import math from \"math.wasm\"\nmain = math.sin(math.pi / 6) |> near()\nnear(x) = abs(x - 0.5) < 1e-15",
+        "1",
+    );
     main_is("import v from \"vec.wasm\"\nmain = v.cross((1, 0, 0), (0, 1, 0))", "0.0 0.0 1.0");
     main_is("import c from \"color.wasm\"\nmain = c.pack((1, 0.5, 0))", "16744448");
-    let library = compile("export twice : i32 -> i32\ntwice(x) = x * 2\nexport slow : i32 -> i32\nslow(0) = 0\nslow(n) = slow(n - 1)", true);
+    let library = compile(
+        "export twice : i32 -> i32\ntwice(x) = x * 2\nexport slow : i32 -> i32\nslow(0) = 0\nslow(n) = slow(n - 1)",
+        true,
+    );
     let files = |name: &str| (name == "my.wasm").then(|| library.wasm.clone());
     let out = murulang::compile("import my from \"my.wasm\"\nmain = my.twice(my.slow(3) + 21)", &files);
     assert_eq!(Runner::new().call(&out.ok().unwrap().wasm, "main", &[]), Ok(vec!["42".into()]));
@@ -159,7 +183,8 @@ fn modules() {
 
 #[test]
 fn exports_keep_their_types() {
-    let source = "export f : ((f64, f64), bool) -> (i32, i64)\nf((a, _), b) = (i32(a) + i32(b), 1)\nmain = 2.5\nhidden = 1";
+    let source =
+        "export f : ((f64, f64), bool) -> (i32, i64)\nf((a, _), b) = (i32(a) + i32(b), 1)\nmain = 2.5\nhidden = 1";
     let out = compile(source, true);
     let types: Vec<String> = murulang::exports(&out.wasm).unwrap().iter().map(|(n, t)| format!("{n} : {t}")).collect();
     assert_eq!(types, ["f : ((f64, f64), bool) -> (i32, i64)", "main : f64"]);

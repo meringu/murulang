@@ -99,12 +99,21 @@ impl Writer {
                     format!("({f}({}))", self.expr(ty, d))
                 }
                 1 => format!("{ty}({})", self.expr("f64", d)),
-                2 => format!("{}({}, {})", self.r.pick(&["min", "max", "rotate_left", "rotate_right"]), self.expr(ty, d), self.expr(ty, d)),
+                2 => format!(
+                    "{}({}, {})",
+                    self.r.pick(&["min", "max", "rotate_left", "rotate_right"]),
+                    self.expr(ty, d),
+                    self.expr(ty, d)
+                ),
                 _ => {
                     let op = self.r.pick(&["+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>", ">>>"]);
                     let (a, b) = (self.expr(ty, d), self.expr(ty, d));
                     // Keep most divisors away from zero, or nearly every program would stop.
-                    if matches!(op, "/" | "%") && self.r.below(40) > 0 { format!("({a} {op} ({b} | 1))") } else { format!("({a} {op} {b})") }
+                    if matches!(op, "/" | "%") && self.r.below(40) > 0 {
+                        format!("({a} {op} ({b} | 1))")
+                    } else {
+                        format!("({a} {op} {b})")
+                    }
                 }
             },
         }
@@ -141,7 +150,8 @@ fn check(seeds: impl Iterator<Item = u64>) -> usize {
     let runner = Runner::new();
     let mut finished = 0;
     for seed in seeds {
-        let mut w = Writer { r: Random(seed.wrapping_mul(0x9e3779b97f4a7c15) | 1), names: vec![], next: 0, callable: 0 };
+        let mut w =
+            Writer { r: Random(seed.wrapping_mul(0x9e3779b97f4a7c15) | 1), names: vec![], next: 0, callable: 0 };
         let mut source = String::from(
             "type R = (i32, i64, f64)\nfirst : (R) -> i32\nfirst((x, _, _)) = x\nsecond : (R) -> i64\nsecond((_, x, _)) = x\nthird : (R) -> f64\nthird((_, _, x)) = x\n",
         );

@@ -1,6 +1,6 @@
 //! Expressions to stack code. Self-recursion in tail position becomes a loop.
 
-use crate::ir::{Body, Const, E, Func, FnId, Local};
+use crate::ir::{Body, Const, E, FnId, Func, Local};
 use crate::opt;
 use crate::wasm::{Code, Instr, Module, ValTy, op};
 use std::collections::HashMap;

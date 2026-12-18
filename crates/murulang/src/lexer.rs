@@ -8,7 +8,10 @@ pub enum Tok {
     /// A reserved word.
     Word(&'static str),
     /// `bits` is true for hexadecimal and binary literals, which may use the sign bit.
-    Int { value: u64, bits: bool },
+    Int {
+        value: u64,
+        bits: bool,
+    },
     Float(f64),
     Text(String),
     Sym(&'static str),
@@ -25,9 +28,8 @@ pub struct Token {
     pub first: bool,
 }
 
-pub const WORDS: &[&str] = &[
-    "and", "else", "export", "false", "if", "import", "match", "not", "or", "then", "true", "type",
-];
+pub const WORDS: &[&str] =
+    &["and", "else", "export", "false", "if", "import", "match", "not", "or", "then", "true", "type"];
 
 /// Longest first, so that `>>>` wins over `>>`.
 pub const SYMBOLS: &[&str] = &[

@@ -57,9 +57,8 @@ fn start() -> ExitCode {
 fn compile(file: &str) -> Result<murulang::Output, String> {
     let source = std::fs::read_to_string(file).map_err(|e| format!("can't read {file}: {e}"))?;
     let folder = Path::new(file).parent().map(PathBuf::from).unwrap_or_default();
-    let show = |ds: &[murulang::diag::Diag]| {
-        ds.iter().map(|d| d.render(file, &source)).collect::<Vec<_>>().join("\n\n")
-    };
+    let show =
+        |ds: &[murulang::diag::Diag]| ds.iter().map(|d| d.render(file, &source)).collect::<Vec<_>>().join("\n\n");
     let out = murulang::compile(&source, &|name| std::fs::read(folder.join(name)).ok()).map_err(|e| show(&e))?;
     if !out.warnings.is_empty() {
         eprintln!("{}\n", show(&out.warnings));

@@ -1,0 +1,4 @@
+export _start : i32
+_start = fib(38)
+fib(n) if n < 2 = n
+fib(n) = fib(n - 1) + fib(n - 2)

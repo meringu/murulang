@@ -32,21 +32,27 @@ pub fn serve() -> io::Result<()> {
                 if let Some(source) = text.as_str() {
                     let document = open(&uri, source.to_string());
                     let diagnostics = document.diagnostics(&uri);
-                    write(&mut output, &json!({
-                        "jsonrpc": "2.0",
-                        "method": "textDocument/publishDiagnostics",
-                        "params": { "uri": uri, "diagnostics": diagnostics },
-                    }))?;
+                    write(
+                        &mut output,
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "method": "textDocument/publishDiagnostics",
+                            "params": { "uri": uri, "diagnostics": diagnostics },
+                        }),
+                    )?;
                     documents.insert(uri, document);
                 }
             }
             "textDocument/didClose" => {
                 documents.remove(&uri);
-                write(&mut output, &json!({
-                    "jsonrpc": "2.0",
-                    "method": "textDocument/publishDiagnostics",
-                    "params": { "uri": uri, "diagnostics": [] },
-                }))?;
+                write(
+                    &mut output,
+                    &json!({
+                        "jsonrpc": "2.0",
+                        "method": "textDocument/publishDiagnostics",
+                        "params": { "uri": uri, "diagnostics": [] },
+                    }),
+                )?;
             }
             _ if message.get("id").is_some() && !method.is_empty() => {
                 let answer = match (method, documents.get(&uri)) {
@@ -81,10 +87,10 @@ fn read(input: &mut impl BufRead) -> io::Result<Option<Value>> {
         if line.is_empty() {
             break;
         }
-        if let Some((name, value)) = line.split_once(':') {
-            if name.eq_ignore_ascii_case("content-length") {
-                length = value.trim().parse().map_err(io::Error::other)?;
-            }
+        if let Some((name, value)) = line.split_once(':')
+            && name.eq_ignore_ascii_case("content-length")
+        {
+            length = value.trim().parse().map_err(io::Error::other)?;
         }
     }
     let mut body = Vec::new();
@@ -303,7 +309,8 @@ impl Document {
             }
         }
         for (name, params, doc) in BUILTIN_DOCS {
-            items.push(json!({ "label": name, "kind": 3, "detail": format!("{name}({params})"), "documentation": doc }));
+            items
+                .push(json!({ "label": name, "kind": 3, "detail": format!("{name}({params})"), "documentation": doc }));
         }
         items.extend(self.analysis.modules.iter().map(|m| json!({ "label": m.0, "kind": 9, "detail": m.1 })));
         items.extend(WORDS.iter().map(|w| json!({ "label": w, "kind": 14 })));

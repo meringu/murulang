@@ -123,9 +123,11 @@ fn an_editing_session() {
     assert_eq!(help["signatures"][0]["label"], "half : f64 -> f64");
 
     let at = json!({ "line": 5, "character": 12 });
-    let edit = e.ask("textDocument/rename", json!({ "textDocument": { "uri": URI }, "position": at, "newName": "turn" }));
+    let edit =
+        e.ask("textDocument/rename", json!({ "textDocument": { "uri": URI }, "position": at, "newName": "turn" }));
     assert_eq!(edit["changes"][URI].as_array().unwrap().len(), 2);
-    let refused = e.ask("textDocument/rename", json!({ "textDocument": { "uri": URI }, "position": at, "newName": "if" }));
+    let refused =
+        e.ask("textDocument/rename", json!({ "textDocument": { "uri": URI }, "position": at, "newName": "if" }));
     assert!(refused["message"].as_str().unwrap().contains("can't be used"));
 }
 
@@ -134,7 +136,10 @@ fn errors_point_at_the_right_place() {
     let mut e = Editor::new();
     // The flower is two UTF-16 units, which is how editors count.
     let found = e.open("main = 1 # 🌼\nf(x) = y");
-    assert_eq!(found[0]["range"], json!({ "start": { "line": 1, "character": 7 }, "end": { "line": 1, "character": 8 } }));
+    assert_eq!(
+        found[0]["range"],
+        json!({ "start": { "line": 1, "character": 7 }, "end": { "line": 1, "character": 8 } })
+    );
     assert!(e.ask("workspace/nonsense", json!({}))["message"].as_str().unwrap().contains("isn't supported"));
     assert_eq!(e.open("main = 1"), json!([]));
 }

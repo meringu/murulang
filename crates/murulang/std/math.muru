@@ -55,6 +55,10 @@ atan_small(x) =
     + z * (165.02700983169885 + z * (24.858464901423062 + z))))
   x + x * z * top / bottom
 
+# The distance from (0, 0) to the point (x, y)
+export hypot : (f64, f64) -> f64
+hypot(x, y) = sqrt(x * x + y * y)
+
 # The angle of the point (x, y), from -pi to pi.
 export atan2 : (f64, f64) -> f64
 atan2(y, x) if x > 0 = atan(y / x)

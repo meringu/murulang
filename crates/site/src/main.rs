@@ -74,31 +74,48 @@ fn main() {
         .iter()
         .map(|(section, items)| {
             let cards: String = items.iter().map(|e| card(e)).collect();
-            format!("<h2 id=\"{0}\">{1}</h2><ul class=\"cards\" role=\"list\">{cards}</ul>", slug(section), escape(section))
+            format!(
+                "<h2 id=\"{0}\">{1}</h2><ul class=\"cards\" role=\"list\">{cards}</ul>",
+                slug(section),
+                escape(section)
+            )
         })
         .collect();
     let body = format!(
         "<main class=\"gallery\"><h1 id=\"content\" tabindex=\"-1\">Examples</h1>\
          <p>Each of these opens in the playground, where you can change it and see what happens.</p>{gallery}</main>"
     );
-    page("examples", "Examples", "Pictures, animations, sounds, games and numbers.", &nav("examples"), &body, "docs.js");
+    page(
+        "examples",
+        "Examples",
+        "Pictures, animations, sounds, games and numbers.",
+        &nav("examples"),
+        &body,
+        "docs.js",
+    );
     let missing = "<main class=\"gallery\"><h1 id=\"content\" tabindex=\"-1\">There is no page here</h1>\
                    <p>Try the <a href=\"/\">playground</a> or the <a href=\"/learn.html\">tour of the language</a>.</p></main>";
     page("404", "Page not found", "There is no page here.", &nav(""), missing, "docs.js");
 
-    let json: Vec<String> =
-        examples.iter().map(|e| format!("{}:{}", quote(&e.id), quote(&e.source))).collect();
+    let json: Vec<String> = examples.iter().map(|e| format!("{}:{}", quote(&e.id), quote(&e.source))).collect();
     fs::write(dist.join("examples.json"), format!("{{{}}}", json.join(","))).unwrap();
     println!("{} pages and {} examples in {}", PAGES.len() + 3, examples.len(), dist.display());
 }
 
 fn nav(current: &str) -> String {
     let mut out = String::new();
-    let links = [("index", "/", "Playground"), ("examples", "/examples.html", "Examples"), ("learn", "/learn.html", "Docs")];
+    let links =
+        [("index", "/", "Playground"), ("examples", "/examples.html", "Examples"), ("learn", "/learn.html", "Docs")];
     let docs = PAGES.iter().any(|p| p.0 == current);
     for (id, href, text) in links {
         let here = id == current;
-        let mark = if here { " aria-current=\"page\"" } else if id == "learn" && docs { " aria-current=\"true\"" } else { "" };
+        let mark = if here {
+            " aria-current=\"page\""
+        } else if id == "learn" && docs {
+            " aria-current=\"true\""
+        } else {
+            ""
+        };
         out += &format!("<li><a href=\"{href}\"{mark}>{text}</a></li>");
     }
     out
@@ -165,12 +182,15 @@ fn card(e: &Example) -> String {
         format!("<canvas data-example=\"{}\" width=\"240\" height=\"240\" aria-hidden=\"true\"></canvas>", e.id)
     } else {
         // The first lines that aren't comments say more than an empty frame.
-        let code: Vec<&str> = e.source.lines().skip_while(|l| l.is_empty() || l.starts_with('#') || l.starts_with("import")).collect();
+        let code: Vec<&str> =
+            e.source.lines().skip_while(|l| l.is_empty() || l.starts_with('#') || l.starts_with("import")).collect();
         format!("<pre aria-hidden=\"true\">{}</pre>", highlight(&code[..code.len().min(12)].join("\n")))
     };
     format!(
         "<li>{picture}<h3><a href=\"/#{}\">{}</a></h3><p>{}</p></li>",
-        e.id, escape(&e.title), escape(&e.description)
+        e.id,
+        escape(&e.title),
+        escape(&e.description)
     )
 }
 
@@ -192,7 +212,8 @@ fn markdown(text: &str) -> (String, Vec<(String, String)>) {
                 events.push(Event::Html(code_block(&info, code.trim_end()).into()));
             }
             Event::Start(Tag::Heading { level, .. }) => {
-                let inner: Vec<Event> = parser.by_ref().take_while(|e| !matches!(e, Event::End(TagEnd::Heading(_)))).collect();
+                let inner: Vec<Event> =
+                    parser.by_ref().take_while(|e| !matches!(e, Event::End(TagEnd::Heading(_)))).collect();
                 let plain: String = inner
                     .iter()
                     .filter_map(|e| match e {
@@ -274,7 +295,8 @@ fn libraries() -> String {
 }
 
 fn slug(text: &str) -> String {
-    let words: String = text.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { ' ' }).collect();
+    let words: String =
+        text.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { ' ' }).collect();
     words.split_whitespace().collect::<Vec<_>>().join("-")
 }
 

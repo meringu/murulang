@@ -465,8 +465,12 @@ impl Module {
                 let line = match i {
                     Instr::Const(Const::I32(v)) => format!("i32.const {v}"),
                     Instr::Const(Const::I64(v)) => format!("i64.const {v}"),
-                    Instr::Const(Const::F32(v)) => format!("f32.const {}", float(f32::from_bits(*v) as f64, f32::from_bits(*v).to_string())),
-                    Instr::Const(Const::F64(v)) => format!("f64.const {}", float(f64::from_bits(*v), f64::from_bits(*v).to_string())),
+                    Instr::Const(Const::F32(v)) => {
+                        format!("f32.const {}", float(f32::from_bits(*v) as f64, f32::from_bits(*v).to_string()))
+                    }
+                    Instr::Const(Const::F64(v)) => {
+                        format!("f64.const {}", float(f64::from_bits(*v), f64::from_bits(*v).to_string()))
+                    }
                     Instr::Op(o) => op::info(*o).name.to_string(),
                     Instr::Get(l) => format!("local.get {l}"),
                     Instr::Set(l) => format!("local.set {l}"),

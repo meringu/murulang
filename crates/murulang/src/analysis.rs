@@ -6,18 +6,28 @@ use crate::diag::{Diag, Span};
 use crate::types::FnTy;
 use crate::{load_imports, parser, std_modules};
 
+/// An imported module: its name, its file, and its exports.
+pub type Module = (String, String, Vec<(String, FnTy)>);
+
 pub struct Analysis {
     pub diagnostics: Vec<Diag>,
     /// Every place that names a value or function, in order.
     pub names: Vec<Name>,
-    /// Imported modules: name, file, and exports.
-    pub modules: Vec<(String, String, Vec<(String, FnTy)>)>,
+    pub modules: Vec<Module>,
 }
 
 /// Built-in functions: name, parameters, and what they do.
 pub const BUILTIN_DOCS: &[(&str, &str, &str)] = &[
-    ("i32", "x", "Converts a number or bool to `i32`. Fractions are dropped, and floats that don't fit become the nearest value that does."),
-    ("i64", "x", "Converts a number or bool to `i64`. Fractions are dropped, and floats that don't fit become the nearest value that does."),
+    (
+        "i32",
+        "x",
+        "Converts a number or bool to `i32`. Fractions are dropped, and floats that don't fit become the nearest value that does.",
+    ),
+    (
+        "i64",
+        "x",
+        "Converts a number or bool to `i64`. Fractions are dropped, and floats that don't fit become the nearest value that does.",
+    ),
     ("f32", "x", "Converts a number or bool to `f32`."),
     ("f64", "x", "Converts a number or bool to `f64`."),
     ("abs", "x", "The number without its sign."),

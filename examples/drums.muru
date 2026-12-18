@@ -6,9 +6,10 @@ export sound : f64 -> f64
 sound(t) =
   step = i32(t * 8) & 15
   age = math.fract(t * 8) / 8
-  play(0b1001_0010_0001_0001, step) * kick(age)
-    + play(0b0001_0000_0001_0000, step) * snare(age, t)
-    + play(0b0101_0101_0101_0101, step) * hat(age, t)
+  kicks = play(0b1001_0010_0001_0001, step) * kick(age)
+  snares = play(0b0001_0000_0001_0000, step) * snare(age, t)
+  hats = play(0b0101_0101_0101_0101, step) * hat(age, t)
+  (kicks + snares + hats) * 0.6
 
 play(pattern, step) = f64((pattern >> step) & 1)
 

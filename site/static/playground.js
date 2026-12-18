@@ -115,15 +115,21 @@ function showCall(f) {
 
 const KEYS = { ArrowLeft: 1, ArrowRight: 2, ArrowUp: 4, ArrowDown: 8, ' ': 16, a: 1, d: 2, w: 4, s: 8 };
 const picture = $('picture');
+let held = 0;
 for (const [type, down] of [['keydown', true], ['keyup', false]]) {
   picture.addEventListener(type, (e) => {
     const bit = KEYS[e.key.length === 1 ? e.key.toLowerCase() : e.key];
     if (!bit || !program?.purpose.game || e.ctrlKey || e.metaKey || e.altKey) return;
     e.preventDefault();
+    held = down ? held | bit : held & ~bit;
     if (!e.repeat) screen.press(bit, down);
   });
 }
-picture.addEventListener('blur', () => screen.press(31, false));
+// Keys that go up elsewhere aren't heard here.
+picture.addEventListener('blur', () => {
+  screen.press(held, false);
+  held = 0;
+});
 picture.addEventListener('pointerdown', () => screen.press(16, true));
 for (const type of ['pointerup', 'pointercancel', 'pointerleave']) picture.addEventListener(type, () => screen.press(16, false));
 for (const [label, text, bit] of [['Left', '←', 1], ['Right', '→', 2], ['Up', '↑', 4], ['Down', '↓', 8], ['Space', 'Space', 16]]) {
@@ -153,11 +159,12 @@ function showPause() {
 function draw(options) {
   stop('');
   const { moving, game } = program.purpose;
-  $('rate').textContent = game ? 'Click the picture, then use the arrow keys and space.' : '';
+  $('rate').textContent = '';
   const done = screen.show(program, { play: !calm.matches, ...options });
   $('pause').hidden = !moving;
   $('restart').hidden = !moving;
   $('keys').hidden = !game;
+  $('hint').hidden = !game;
   showPause();
   return done;
 }

@@ -1,0 +1,4 @@
+export _start : i32
+_start = sum(5000, 0)
+sum(0, acc) = acc
+sum(n, acc) = sum(n - 1, acc + n)

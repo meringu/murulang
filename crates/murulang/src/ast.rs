@@ -95,11 +95,24 @@ pub enum ExprKind {
     Number(Number),
     Bool(bool),
     /// A local name or a constant; `module` is set for `module.name`.
-    Name { module: Option<String>, name: String },
-    Call { module: Option<String>, name: String, name_span: Span, args: Vec<Expr> },
+    Name {
+        module: Option<String>,
+        name: String,
+    },
+    Call {
+        module: Option<String>,
+        name: String,
+        name_span: Span,
+        args: Vec<Expr>,
+    },
     Negate(Box<Expr>),
     Not(Box<Expr>),
-    Binary { op: &'static str, op_span: Span, left: Box<Expr>, right: Box<Expr> },
+    Binary {
+        op: &'static str,
+        op_span: Span,
+        left: Box<Expr>,
+        right: Box<Expr>,
+    },
     If(Box<Expr>, Box<Expr>, Box<Expr>),
     Match(Box<Expr>, Vec<Case>),
     Block(Vec<(Pattern, Expr)>, Box<Expr>),

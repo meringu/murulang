@@ -232,7 +232,9 @@ impl Parser {
                 if !self.is("=") {
                     let d = Diag::error(self.here(), format!("expected `=`, found {}", self.describe()));
                     return Err(match self.peek() {
-                        Tok::Name(_) if params.is_none() => d.help(format!("parameters go in parentheses: `{name}(x)`")),
+                        Tok::Name(_) if params.is_none() => {
+                            d.help(format!("parameters go in parentheses: `{name}(x)`"))
+                        }
                         _ => d,
                     });
                 }
@@ -279,7 +281,11 @@ impl Parser {
             }
             self.expect(")")?;
             // `((f64, f64))` is kept as a tuple holding one tuple: one argument that is a pair.
-            if parts.len() == 1 && !matches!(parts[0], TypeExpr::Tuple(_)) { parts.remove(0) } else { TypeExpr::Tuple(parts) }
+            if parts.len() == 1 && !matches!(parts[0], TypeExpr::Tuple(_)) {
+                parts.remove(0)
+            } else {
+                TypeExpr::Tuple(parts)
+            }
         } else {
             let (name, span) = self.name("a type")?;
             TypeExpr::Name(name, span)
@@ -399,7 +405,10 @@ impl Parser {
             break value;
         };
         self.margin = outer;
-        if self.raw().first && self.raw().col > outer.max(1) && self.raw().col < col && self.raw().tok != Tok::End
+        if self.raw().first
+            && self.raw().col > outer.max(1)
+            && self.raw().col < col
+            && self.raw().tok != Tok::End
             && !matches!(self.raw().tok, Tok::Word("then" | "else") | Tok::Sym(")" | ","))
         {
             return Err(Diag::error(self.raw().span, "this line's indentation doesn't match any block above"));
@@ -455,8 +464,7 @@ impl Parser {
         self.deeper()?;
         let mut left = self.unary()?;
         let mut chain = 0;
-        loop {
-            let (Tok::Sym(s) | Tok::Word(s)) = *self.peek() else { break };
+        while let Tok::Sym(s) | Tok::Word(s) = *self.peek() {
             let Some(&(op, level)) = OPERATORS.iter().find(|(o, _)| *o == s) else { break };
             if level < min.max(1) {
                 break;
@@ -478,13 +486,11 @@ impl Parser {
                 continue;
             }
             let right = self.binary(level + 1)?;
-            if level == COMPARE {
-                if let Tok::Sym(next) = *self.peek() {
-                    if OPERATORS.iter().any(|(o, l)| *o == next && *l == COMPARE) {
-                        return Err(Diag::error(self.here(), "comparisons don't chain")
-                            .help("write `a < b and b < c`"));
-                    }
-                }
+            if level == COMPARE
+                && let Tok::Sym(next) = *self.peek()
+                && OPERATORS.iter().any(|(o, l)| *o == next && *l == COMPARE)
+            {
+                return Err(Diag::error(self.here(), "comparisons don't chain").help("write `a < b and b < c`"));
             }
             let span = left.span.to(right.span);
             left = Expr { kind: ExprKind::Binary { op, op_span, left: Box::new(left), right: Box::new(right) }, span };
@@ -539,11 +545,8 @@ impl Parser {
                 if first == "_" {
                     return Err(Diag::error(start, "`_` is only for patterns").help("give the value a name to use it"));
                 }
-                let (module, name) = if self.eat(".") {
-                    (Some(first), self.name("the name of an export")?.0)
-                } else {
-                    (None, first)
-                };
+                let (module, name) =
+                    if self.eat(".") { (Some(first), self.name("the name of an export")?.0) } else { (None, first) };
                 let name_span = start.to(self.previous());
                 if self.is("(") && !self.raw().first {
                     let args = self.args()?;
@@ -601,7 +604,11 @@ impl Parser {
         let t = self.raw();
         if t.tok != Tok::Word(word) || t.col == 1 {
             let d = self.expected::<()>(&format!("`{word}`")).unwrap_err();
-            return Err(if word == "else" { d.help("an `if` always has an `else`, because it must have a value") } else { d });
+            return Err(if word == "else" {
+                d.help("an `if` always has an `else`, because it must have a value")
+            } else {
+                d
+            });
         }
         self.bump();
         self.block()

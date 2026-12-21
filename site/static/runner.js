@@ -1,84 +1,30 @@
-// Works out what a program is for from the types of its exports, and runs it: a picture, an animation, a game, a sound.
+// Compiles programs, and runs them in workers: pictures, films, games, sound and text.
 
 import { compile } from './compiler.js';
 
-const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-const write = (t) => (Array.isArray(t) ? `(${t.map(write).join(', ')})` : t);
-const COLORS = ['i32', ['f64', 'f64', 'f64']];
 const LIMIT = 5000;
+/** The parts of a type. */
+export const flatten = (type) => (Array.isArray(type) ? type.flatMap(flatten) : [type]);
+const plain = (type) => flatten(type).every((t) => ['i32', 'i64', 'f32', 'f64', 'bool'].includes(t));
+/** Whether a result can be written out */
+export const shown = (type) => flatten(type).every((t) => t === 'bytes' || plain(t));
+const HOSTS = ['wasi_snapshot_preview1', 'canvas', 'sound', 'game'];
 
-/** What the playground can do with these exports. */
-export function plan(exports) {
-  const find = (name) => exports.find((e) => e.name === name);
-  const out = { advice: [] };
-  const used = new Set();
-  const color = (t) => COLORS.some((c) => same(c, t));
-
-  const pixel = find('pixel');
-  if (pixel) {
-    const points = pixel.params?.every((p) => p === 'f64') && [2, 3, 5].includes(pixel.params.length);
-    if (points && color(pixel.result)) {
-      out.picture = { from: 'pixel', before: [], count: pixel.params.length, result: pixel.result };
-      used.add('pixel');
-    } else {
-      out.advice.push('To draw a picture, pixel needs the type (f64, f64) -> (f64, f64, f64). It can also take the time, and the pointer’s x and y.');
-    }
-  }
-
-  const [start, step, draw] = ['start', 'step', 'draw'].map(find);
-  if (start && step && draw && !out.picture) {
-    const s = start.result;
-    if (!start.params && same(step.params, [s, 'i32']) && same(step.result, s) && same(draw.params, [s, 'f64', 'f64']) && color(draw.result)) {
-      out.picture = { from: 'draw', before: [s], count: 2, result: draw.result };
-      out.game = true;
-      ['start', 'step', 'draw'].forEach((n) => used.add(n));
-    } else {
-      out.advice.push(`To play this as a game, with a state of type ${write(s)}, step needs the type (${write(s)}, i32) -> ${write(s)}, and draw needs (${write(s)}, f64, f64) -> (f64, f64, f64).`);
-    }
-  }
-
-  const sound = find('sound');
-  if (sound) {
-    if (same(sound.params, ['f64']) && sound.result === 'f64') {
-      out.sound = true;
-      used.add('sound');
-    } else {
-      out.advice.push('To play a sound, sound needs the type f64 -> f64.');
-    }
-  }
-  out.moving = Boolean(out.game || out.picture?.count > 2);
-  out.main = find('main');
-  out.calls = exports.filter((e) => !used.has(e.name) && e.name !== 'main');
-  return out;
-}
-
-/** Compiles a program, and prepares it for running. */
+/** Compiles a program, and finds what there is to run in it. */
 export async function prepare(source) {
   const compiled = await compile(source);
   if (!compiled.ok) return compiled;
-  const purpose = plan(compiled.exports);
-  let { wasm } = compiled;
-  let name = purpose.picture?.from;
-  if (purpose.picture && purpose.picture.result !== 'i32') {
-    // Three results per pixel are slow to hand to JavaScript. A few more lines of Murulang pack them into one number.
-    const { from, before, count } = purpose.picture;
-    const params = [...before, ...Array(count).fill('f64')];
-    const args = params.map((_, i) => `p${i}`).join(', ');
-    const packed = await compile(
-      `${source}\nimport playground_color from "color.wasm"\n` +
-        `export playground_pixel : ${write(params)} -> i32\n` +
-        `playground_pixel(${args}) = playground_color.pack(${from}(${args}))\n`,
-    );
-    if (packed.ok) {
-      wasm = packed.wasm;
-      name = 'playground_pixel';
-    } else {
-      purpose.picture = undefined;
-      purpose.advice.push('Names that start with playground_ are used by the playground.');
-    }
-  }
-  if (purpose.picture) purpose.picture.name = name;
-  return { ...compiled, purpose, module: await WebAssembly.compile(wasm) };
+  const { exports, needs, wasm } = compiled;
+  const find = (name) => exports.find((e) => e.name === name);
+  return {
+    ...compiled,
+    module: await WebAssembly.compile(wasm),
+    command: Boolean(find('main!')),
+    main: find('main'),
+    calls: exports.filter((e) => e.name !== 'main' && !e.name.endsWith('!') && plain(e.params ?? []) && shown(e.result)),
+    /** Something from a host that isn't here. */
+    missing: needs.find(([host]) => !HOSTS.includes(host)),
+  };
 }
 
 /** Workers that all hold the same program. */
@@ -88,6 +34,8 @@ export class Pool {
   #module;
   #waiting = new Map();
   #next = 0;
+  /** Called with what a program prints: pairs of a stream (1, or 2 for errors) and a text. */
+  onprint = () => {};
 
   constructor(size) {
     this.#size = size;
@@ -109,6 +57,7 @@ export class Pool {
     this.#workers = Array.from({ length: this.#size }, () => {
       const w = new Worker('/worker.js');
       w.onmessage = ({ data }) => {
+        if (data.printed) return this.onprint(data.printed);
         const job = this.#waiting.get(data.id);
         if (!job) return;
         this.#waiting.delete(data.id);
@@ -149,13 +98,14 @@ export const cores = () => Math.max(1, Math.min(8, (navigator.hardwareConcurrenc
 
 const frame = () => new Promise(requestAnimationFrame);
 
-/** Shows a prepared program's picture on a canvas. */
+/** Shows on a canvas what a started program draws. */
 export class Screen {
   #canvas;
-  #pool;
-  #program;
+  #pictures;
+  #programs;
+  #did;
   #run = 0;
-  #state = [];
+  #going = false;
   #time = 0;
   #keys = 0;
   /** Presses since the last step, so that a quick tap isn't missed. */
@@ -165,9 +115,11 @@ export class Screen {
   onrate = () => {};
   onerror = () => {};
 
-  constructor(canvas, pool) {
+  /** `pictures` calculates the points of pictures. The program itself runs in `programs`. */
+  constructor(canvas, pictures, programs) {
     this.#canvas = canvas;
-    this.#pool = pool;
+    this.#pictures = pictures;
+    this.#programs = programs;
     canvas.addEventListener('pointermove', (e) => {
       const box = canvas.getBoundingClientRect();
       this.#pointer = [(e.clientX - box.left) / box.width, (e.clientY - box.top) / box.height];
@@ -175,9 +127,8 @@ export class Screen {
   }
 
   get playing() {
-    return this.#run > 0 && this.#going;
+    return this.#going;
   }
-  #going = false;
 
   press(bit, down) {
     if (down) {
@@ -188,20 +139,17 @@ export class Screen {
     }
   }
 
-  /** `keep` carries the time and the game on from the previous program. */
-  async show(program, { play = true, keep = false, size } = {}) {
-    const before = this.#program;
-    this.#program = program;
+  /** `did` is what the program asked for when it started. `keep` carries on from the time of the previous one. */
+  async show(did, { play = true, keep = false, size } = {}) {
     const run = ++this.#run;
-    const { picture, game, moving } = program.purpose;
-    this.#size = size ?? (moving ? 512 : 1024);
-    this.#going = play && moving;
+    const { picture, live, image } = did;
+    this.#did = did;
+    this.#going = play && Boolean(live || picture?.moving);
     if (!keep) this.#time = 0;
+    if (picture) this.#size = size ?? (picture.moving ? 512 : 1024);
+    if (image) return this.#put(image);
     try {
-      const kept = keep && before?.purpose.game && JSON.stringify(before.purpose.picture.before) === JSON.stringify(picture.before);
-      if (game && !kept) this.#state = (await this.#pool.ask(0, { job: 'call', name: 'start', args: [] })).value;
-      if (run !== this.#run) return;
-      await this.#draw();
+      await this.#draw(0);
       if (this.#going) await this.#loop(run);
     } catch (e) {
       if (run === this.#run && e.message !== 'replaced') {
@@ -217,17 +165,31 @@ export class Screen {
   }
 
   resume() {
-    return this.show(this.#program, { keep: true });
+    return this.show(this.#did, { keep: true });
   }
 
-  async #draw() {
-    const size = this.#size;
-    const { name } = this.#program.purpose.picture;
-    const { game } = this.#program.purpose;
+  #put(image) {
+    const { width, height } = image;
+    if (this.#canvas.width !== width) Object.assign(this.#canvas, { width, height });
+    this.#canvas.getContext('2d').drawImage(image, 0, 0);
+    image.close();
+  }
+
+  /** `times` is how many steps a game takes before it is drawn. */
+  async #draw(times) {
     const run = this.#run;
-    const every = this.#pool.size;
-    const job = { job: 'rows', name, before: game ? this.#state : [], after: [this.#time, ...this.#pointer], size, every };
-    const parts = await Promise.all(Array.from({ length: every }, (_, first) => this.#pool.ask(first, { ...job, first })));
+    if (this.#did.live) {
+      const keys = this.#keys | this.#tapped;
+      if (times) this.#tapped = 0;
+      const image = await this.#programs.ask(0, { job: 'frame', time: this.#time, keys, times });
+      if (run === this.#run) this.#put(image);
+      return;
+    }
+    const size = this.#size;
+    const { index } = this.#did.picture;
+    const every = this.#pictures.size;
+    const job = { job: 'rows', index, after: [this.#time, ...this.#pointer], size, every };
+    const parts = await Promise.all(Array.from({ length: every }, (_, first) => this.#pictures.ask(first, { ...job, first })));
     if (run !== this.#run) return;
     const pixels = new Uint32Array(size * size);
     parts.forEach((part, first) => {
@@ -238,6 +200,7 @@ export class Screen {
   }
 
   async #loop(run) {
+    const { live } = this.#did;
     let last = performance.now();
     let [owed, frames, since, busy] = [0, 0, last, 0];
     while (run === this.#run) {
@@ -247,33 +210,25 @@ export class Screen {
       const passed = Math.max(0, Math.min(0.1, (now - last) / 1000));
       last = now;
       this.#time += passed;
+      owed += passed * 60;
+      const times = Math.floor(owed);
+      owed -= times;
+      if (live === 'game' && !times) continue;
       const start = performance.now();
-      if (this.#program.purpose.game) {
-        owed += passed * 60;
-        const times = Math.floor(owed);
-        owed -= times;
-        if (times) {
-          const keys = this.#keys | this.#tapped;
-          this.#tapped = 0;
-          const state = await this.#pool.ask(0, { job: 'step', state: this.#state, keys, times });
-          if (run !== this.#run) return;
-          this.#state = state;
-        }
-      }
-      await this.#draw();
+      await this.#draw(times);
       busy += performance.now() - start;
       frames++;
       if (now - since > 500) {
-        this.onrate(Math.round((frames * 1000) / (now - since)), this.#size);
+        this.onrate(Math.round((frames * 1000) / (now - since)), this.#canvas.width);
         // Too slow for smooth movement: draw fewer pixels.
-        if (busy / frames > 30 && this.#size > 128) this.#size /= 2;
+        if (!live && busy / frames > 30 && this.#size > 128) this.#size /= 2;
         [frames, since, busy] = [0, now, 0];
       }
     }
   }
 }
 
-/** Plays a prepared program's `sound`. */
+/** Plays a function of a started program as sound. */
 export class Speaker {
   #pool;
   #audio;
@@ -283,6 +238,8 @@ export class Speaker {
   #timer;
   #asking = false;
   #turn = 0;
+  /** The function's place in the program's table */
+  index = 0;
   onerror = () => {};
 
   constructor(pool) {
@@ -323,7 +280,7 @@ export class Speaker {
     const rate = this.#audio.sampleRate;
     const count = Math.round(rate * 0.15);
     try {
-      const samples = await this.#pool.ask(0, { job: 'sound', from: this.#sample, count, rate });
+      const samples = await this.#pool.ask(0, { job: 'sound', index: this.index, from: this.#sample, count, rate });
       if (turn === this.#turn) {
         const buffer = this.#audio.createBuffer(1, count, rate);
         buffer.copyToChannel(samples, 0);

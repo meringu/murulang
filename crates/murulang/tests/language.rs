@@ -164,21 +164,44 @@ fn tail_calls_do_not_use_the_stack() {
 
 #[test]
 fn modules() {
-    main_is(
-        "import math from \"math.wasm\"\nmain = math.sin(math.pi / 6) |> near()\nnear(x) = abs(x - 0.5) < 1e-15",
-        "1",
+    main_is("import std/math\nmain = math.sin(math.pi / 6) |> near()\nnear(x) = abs(x - 0.5) < 1e-15", "1");
+    let cube = "import \"lib/shape.muru\" as shape\nmain = shape.volume((1, 2, 3))";
+    let files = |name: &str| match name {
+        "lib/shape.muru" => {
+            Some(b"import \"area.muru\"\nexport volume : (i32, i32, i32) -> i32\nvolume(p) = p".to_vec())
+        }
+        _ => None,
+    };
+    assert!(
+        murulang::compile(cube, &files).err().unwrap()[0].message.contains("`lib/shape.muru` has an error in line 1")
     );
-    main_is("import v from \"vec.wasm\"\nmain = v.cross((1, 0, 0), (0, 1, 0))", "0.0 0.0 1.0");
-    main_is("import c from \"color.wasm\"\nmain = c.pack((1, 0.5, 0))", "16744448");
+    let files = |name: &str| match name {
+        "lib/shape.muru" => Some(
+            b"import \"area.muru\"\nexport volume : ((i32, i32, i32)) -> i32\nvolume((a, b, c)) = area.of(a, b) * c"
+                .to_vec(),
+        ),
+        "lib/area.muru" => Some(b"export of : (i32, i32) -> i32\nof(a, b) = a * b".to_vec()),
+        _ => None,
+    };
+    let out = murulang::compile(cube, &files);
+    assert_eq!(Runner::new().call(&out.ok().unwrap().wasm, "main", &[]), Ok(vec!["6".into()]));
+    let circle = |name: &str| (name == "a.muru").then(|| b"import \"a.muru\" as b\nexport x : i32\nx = 1".to_vec());
+    let out = murulang::compile("import \"a.muru\"\nmain = a.x", &circle);
+    assert!(out.err().unwrap()[0].message.contains("imports this file again"));
     let library = compile(
         "export twice : i32 -> i32\ntwice(x) = x * 2\nexport slow : i32 -> i32\nslow(0) = 0\nslow(n) = slow(n - 1)",
         true,
     );
     let files = |name: &str| (name == "my.wasm").then(|| library.wasm.clone());
-    let out = murulang::compile("import my from \"my.wasm\"\nmain = my.twice(my.slow(3) + 21)", &files);
+    let out = murulang::compile("import \"my.wasm\"\nmain = my.twice(my.slow(3) + 21)", &files);
     assert_eq!(Runner::new().call(&out.ok().unwrap().wasm, "main", &[]), Ok(vec!["42".into()]));
-    let out = murulang::compile("import my from \"my.wasm\"\nmain = my.twice(1.5)", &files);
+    let out = murulang::compile("import \"my.wasm\"\nmain = my.twice(1.5)", &files);
     assert!(out.err().unwrap()[0].message.contains("should be `i32`"));
+    let out = murulang::compile("import \"my.wasm\"\nmain = my.text", &files);
+    assert!(out.err().unwrap()[0].help.as_ref().unwrap().contains("import the `.muru` file"));
+    let foreign = |_: &str| Some(b"\0asm\x01\0\0\0".to_vec());
+    let out = murulang::compile("import \"c.wasm\"\nmain = 1", &foreign);
+    assert!(out.err().unwrap()[0].message.contains("wasn't compiled by Murulang"));
 }
 
 #[test]
@@ -201,7 +224,7 @@ fn damaged_modules_are_refused() {
             let mut bad = good.clone();
             bad[n] = value;
             // Either refused or compiled, but never a panic.
-            let _ = murulang::compile("import m from \"m\"\nmain = m.f(1)", &|_| Some(bad.clone()));
+            let _ = murulang::compile("import \"m\"\nmain = m.f(1)", &|_| Some(bad.clone()));
         }
     }
 }
@@ -223,8 +246,8 @@ fn type_errors() {
     fails("main = f\nf(x) = x", "needs its arguments");
     fails("f(x) = (x, f(x))\nmain = 1\nexport g : i32 -> i32\ng(x) = x", "");
     fails("export f : int -> int\nf(x) = x", "whole numbers are `i32` or `i64`");
-    fails("import m from \"nope.wasm\"\nmain = 1", "can't find the module");
-    fails("main = math.sin(1)", "import math from");
+    fails("import \"nope.wasm\"\nmain = 1", "can't find the module");
+    fails("main = math.sin(1)", "import std/math");
 }
 
 #[test]

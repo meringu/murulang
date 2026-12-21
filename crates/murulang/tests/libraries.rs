@@ -22,7 +22,7 @@ fn math_is_accurate() {
             // The compiler works out some of this at compile time, so both ways are tried.
             for optimise in [false, true] {
                 let x_text = if x.is_infinite() { "1 / 0.0".into() } else { format!("{x:?}") };
-                let source = format!("import math from \"math.wasm\"\nmain = math.{name}({x_text})");
+                let source = format!("import std/math\nmain = math.{name}({x_text})");
                 let got: f64 = r.call(&compile(&source, optimise).wasm, "main", &[]).unwrap()[0].parse().unwrap();
                 let want = real(*x);
                 let ok = got == want
@@ -34,24 +34,32 @@ fn math_is_accurate() {
     }
     let pairs = [(2.0, 10.0), (2.0, 0.5), (-2.0, 3.0), (-2.0, 2.0), (0.0, 2.0), (9.5, 0.0), (1.1, -7.3)];
     for (x, y) in pairs {
-        let source = format!("import math from \"math.wasm\"\nmain = math.pow({x:?}, {y:?})");
+        let source = format!("import std/math\nmain = math.pow({x:?}, {y:?})");
         let got: f64 = r.call(&compile(&source, true).wasm, "main", &[]).unwrap()[0].parse().unwrap();
         let want = f64::powf(x, y);
         assert!((got - want).abs() <= 1e-13 * want.abs(), "pow({x}, {y}) = {got}, not {want}");
     }
     for (y, x) in [(1.0, 1.0), (1.0, -1.0), (-1.0, -1.0), (-1.0, 1.0), (1.0, 0.0), (-1.0, 0.0), (0.0, 0.0), (0.0, -1.0)]
     {
-        let source = format!("import math from \"math.wasm\"\nmain = math.atan2({y:?}, {x:?})");
+        let source = format!("import std/math\nmain = math.atan2({y:?}, {x:?})");
         let got: f64 = r.call(&compile(&source, true).wasm, "main", &[]).unwrap()[0].parse().unwrap();
         assert!((got - f64::atan2(y, x)).abs() < 1e-15, "atan2({y}, {x}) = {got}");
     }
 }
 
+/// Every library is checked as a program of its own, apart from what only libraries may import.
 #[test]
 fn every_library_compiles_without_warnings() {
     for (name, source) in murulang::std_modules::ALL {
-        let out = compile(source, true);
-        assert!(out.warnings.is_empty(), "{name}: {:?}", out.warnings);
-        assert!(!out.exports.is_empty());
+        let looked = murulang::analysis::analyse(&format!("import std/{name}"), &|_| None);
+        assert!(!looked.modules[0].2.is_empty(), "{name} exports nothing");
+        for (export, _) in &looked.modules[0].2 {
+            let documented = murulang::analysis::export_doc(source, export).is_some();
+            assert!(documented, "{name}.{export} has no description");
+        }
+        if !source.contains("import std/") {
+            let out = compile(source, true);
+            assert!(out.warnings.is_empty(), "{name}: {:?}", out.warnings);
+        }
     }
 }

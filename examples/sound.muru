@@ -1,0 +1,7 @@
+# Sound in the playground.
+
+host wave! : (f64 -> f64) -> () from "sound"
+
+# Plays a function that gives the position of the loudspeaker, from -1 to 1, at a time in seconds.
+export play! : (f64 -> f64) -> ()
+play!(position) = wave!(position)

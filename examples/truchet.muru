@@ -1,9 +1,11 @@
 # Each tile has two quarter circles, in one of two directions at random.
 # They always meet at the edges, so the lines join up by themselves.
-import noise from "noise.wasm"
+import "canvas.muru"
+import "noise.muru"
 
-export pixel : (f64, f64) -> (f64, f64, f64)
-pixel(x, y) =
+main! = canvas.picture!(truchet)
+
+truchet(x, y) =
   column = floor(x * 12)
   row = floor(y * 12)
   flip = noise.random(i32(column), i32(row)) < 0.5

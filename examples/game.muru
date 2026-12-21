@@ -1,0 +1,41 @@
+# Games in the playground: a state, how it changes, and what it looks like.
+
+# The playground keeps the state between frames, whatever its type is.
+host run! : (s, (s, i32, i32) ->! s) -> () from "game"
+
+# Starts a game. `step` gives the next state, 60 times a second, from the last one and the keys that are down.
+# `draw!` shows a state.
+export play! : (s, (s, i32) -> s, s ->! ()) -> ()
+play!(start, step, draw!) = run!(start, (state, keys, times) => frame!(step, draw!, state, keys, times))
+
+frame! : ((s, i32) -> s, s ->! (), s, i32, i32) -> s
+frame!(step, draw!, state, _, 0) =
+  draw!(state)
+  state
+frame!(step, draw!, state, keys, times) = frame!(step, draw!, step(state, keys), keys, times - 1)
+
+# Keys are the bits of one number.
+
+# Left, or A
+export left : i32
+left = 1
+# Right, or D
+export right : i32
+right = 2
+# Up, or W
+export up : i32
+up = 4
+# Down, or S
+export down : i32
+down = 8
+# Space, or touching the picture
+export space : i32
+space = 16
+
+# Whether a key is down
+export held : (i32, i32) -> bool
+held(keys, key) = keys & key != 0
+
+# -1 while left is down, 1 while right is, and 0 otherwise
+export across : i32 -> f64
+across(keys) = f64(keys >> 1 & 1) - f64(keys & 1)

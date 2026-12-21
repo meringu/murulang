@@ -1,9 +1,10 @@
 //! Builds the website into `dist/`: the playground, and the documentation from `docs/*.md`.
 //!
-//! Code blocks marked `muru` are programs: `muru = 4` also says what `main` is, `muru live` draws the result, `muru
+//! Code blocks marked `muru` are programs: `muru = 4` also says what `main` is, `muru prints = text` what it prints
+//! (with `\\n` where a line ends), `muru live` draws the result, `muru
 //! error` must not compile, and `muru part` isn't a whole program. `crates/murulang/tests/docs.rs` checks all of them.
 
-use murulang::analysis::BUILTIN_DOCS;
+use murulang::analysis::{BUILTIN_DOCS, analyse};
 use murulang::highlight::html as highlight;
 use murulang::std_modules;
 use pulldown_cmark::{CodeBlockKind, CowStr, Event, HeadingLevel, Options, Parser, Tag, TagEnd, html};
@@ -63,7 +64,7 @@ fn main() {
 
     for (file, title, description) in PAGES {
         let text = match *file {
-            "libraries" => libraries(),
+            "libraries" => libraries(&root),
             _ => fs::read_to_string(root.join(format!("docs/{file}.md"))).unwrap(),
         };
         let (body, contents) = markdown(&text);
@@ -177,7 +178,7 @@ fn sections(examples: &[Example]) -> Vec<(&str, Vec<&Example>)> {
 }
 
 fn card(e: &Example) -> String {
-    let drawn = e.source.contains("\nexport pixel ") || e.source.contains("\nexport draw ");
+    let drawn = e.source.contains("import \"canvas.muru\"");
     let picture = if drawn {
         format!("<canvas data-example=\"{}\" width=\"240\" height=\"240\" aria-hidden=\"true\"></canvas>", e.id)
     } else {
@@ -264,6 +265,10 @@ fn code_block(info: &str, code: &str) -> String {
             "<figure class=\"live\"><pre><code>{shown}</code></pre><canvas width=\"320\" height=\"320\" data-live \
              role=\"img\" aria-label=\"The picture this program draws\"></canvas><figcaption>{open}</figcaption></figure>"
         ),
+        Some(("prints ", value)) => format!(
+            "<figure><pre><code>{shown}</code></pre><figcaption><span>It prints <code>{}</code></span>{open}</figcaption></figure>",
+            escape(value)
+        ),
         Some((_, value)) => format!(
             "<figure><pre><code>{shown}</code></pre><figcaption><span><code>main</code> is <code>{}</code></span>{open}</figcaption></figure>",
             escape(value)
@@ -273,23 +278,45 @@ fn code_block(info: &str, code: &str) -> String {
 }
 
 /// The libraries page, made from their source and from the list of built-in functions.
-fn libraries() -> String {
+fn libraries(root: &Path) -> String {
     let mut out = String::from(
         "# Libraries\n\nThese come with Murulang, and are written in it. Import the ones you need at the top of a program:\n\n\
-         ```muru = 1\nimport math from \"math.wasm\"\n\nmain = math.cos(0)\n```\n\n\
-         Only the functions you use end up in your module. [Built-in functions](/reference.html#expressions) such as `sqrt` need no import.\n",
+         ```muru = 1\nimport std/math\n\nmain = math.cos(0)\n```\n\n\
+         Only the functions you use end up in your module. [Built-in functions](/reference.html#built-in-functions) such as `sqrt` need no import.\n\n\
+         A `!` at the end of a name says that the function does something, such as reading a file. \
+         [Effects](/reference.html#effects) explains the rules.\n",
     );
     for (name, source) in std_modules::ALL {
-        let intro: Vec<&str> = source.lines().take_while(|l| l.starts_with('#')).map(|l| l[1..].trim()).collect();
-        out += &format!("\n## {name}\n\n{}\n\n| Function | Type | |\n|---|---|---|\n", intro.join(" "));
-        for (n, ty) in murulang::exports(&std_modules::compiled(&format!("{name}.wasm")).unwrap()).unwrap() {
-            let doc = murulang::analysis::library_doc(&format!("{name}.wasm"), &n).unwrap_or_default();
-            out += &format!("| `{name}.{n}` | `{ty}` | {} |\n", doc.replace('\n', " "));
-        }
+        out += &library(&format!("std/{name}"), name, source, &|_| None);
     }
-    out += "\n## Built-in functions\n\nThese are always there. Most are a single WebAssembly instruction.\n\n| Function | |\n|---|---|\n";
+    out += "\n## Built-in functions\n\nThese are always there. Those for numbers are mostly a single WebAssembly instruction.\n\n| Function | |\n|---|---|\n";
     for (name, params, doc) in BUILTIN_DOCS {
         out += &format!("| `{name}({params})` | {doc} |\n");
+    }
+    out += "\n## The playground's files\n\nThe [playground](/) has these files too. They are examples of libraries: open one to read it, or copy it next to a program of your own.\n";
+    let folder = root.join("examples");
+    let files = |name: &str| fs::read(folder.join(name)).ok();
+    for name in ["canvas", "sound", "game", "color", "noise", "vec"] {
+        let source = fs::read_to_string(folder.join(format!("{name}.muru"))).unwrap();
+        out += &library(&format!("{name}.muru"), name, &source, &files);
+    }
+    out
+}
+
+/// A table of a library's functions.
+fn library(file: &str, name: &str, source: &str, files: &dyn Fn(&str) -> Option<Vec<u8>>) -> String {
+    let intro: Vec<&str> = source.lines().take_while(|l| l.starts_with('#')).map(|l| l[1..].trim()).collect();
+    let mut out = format!("\n## {file}\n\n{}\n\n| | Type | |\n|---|---|---|\n", intro.join(" "));
+    let import = if file.starts_with("std/") { format!("import {file}\n") } else { format!("import \"{file}\"\n") };
+    let analysis = analyse(&import, &|n| if n == file { Some(source.as_bytes().to_vec()) } else { files(n) });
+    let (_, module, mut exports) = analysis.modules.into_iter().next().expect("the library compiles");
+    assert_eq!(module, file);
+    exports.sort_by_key(|(n, _)| source.find(&format!("\nexport {n} :")));
+    for (n, ty) in exports {
+        let doc = murulang::analysis::export_doc(source, &n).unwrap_or_default().replace('\n', " ").replace('|', "\\|");
+        // Lines may break after a hyphen, but not inside of an arrow.
+        let ty = escape(&ty.to_string()).replace("-&gt;", "<span>-&gt;</span>");
+        out += &format!("| `{name}.{n}` | <code>{ty}</code> | {doc} |\n");
     }
     out
 }

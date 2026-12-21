@@ -1,0 +1,57 @@
+# Reading and writing: the terminal, pipes and open files
+
+import std/wasi
+
+# Something open to read from or write to
+type Stream = Stream(i32)
+
+# What the program is given: what is typed, or the pipe before it
+export stdin : Stream
+stdin = Stream(0)
+
+# Where printed text goes: the terminal, or the pipe after it
+export stdout : Stream
+stdout = Stream(1)
+
+# For messages about errors, so that they don't end up in a pipe
+export stderr : Stream
+stderr = Stream(2)
+
+# Writes text to the output, as it is: end it with `\n` for a whole line
+export print! : bytes -> ()
+print!(text) =
+  _ = write!(stdout, text)
+  ()
+
+# Writes a line about something that went wrong
+export warn! : bytes -> ()
+warn!(message) =
+  _ = write!(stderr, message ++ "\n")
+  ()
+
+# Writes all of the text
+export write! : (Stream, bytes) -> Result(())
+write!(Stream(fd), text) = wasi.write!(fd, text)
+
+# The next bytes, at most 65536. Waits until there are some, and gives `""` when there is nothing left.
+export read! : Stream -> Result(bytes)
+read!(Stream(fd)) = wasi.read!(fd, 65536)
+
+# Everything that is left
+export read_all! : Stream -> Result(bytes)
+read_all!(stream) = read_rest!(stream, "")
+
+read_rest! : (Stream, bytes) -> Result(bytes)
+read_rest!(stream, before) =
+  match read!(stream)
+    Ok("") -> Ok(before)
+    Ok(more) -> read_rest!(stream, before ++ more)
+    Error(why) -> Error(why)
+
+# Closes a stream that was opened
+export close! : Stream -> ()
+close!(Stream(fd)) = wasi.close!(fd)
+
+# Whether a person is at the other end
+export is_terminal! : Stream -> bool
+is_terminal!(Stream(fd)) = wasi.terminal!(fd)

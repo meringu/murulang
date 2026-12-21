@@ -2,24 +2,31 @@
 
 type Vec = (f64, f64, f64)
 
+# The sum
 export add : (Vec, Vec) -> Vec
 add((a, b, c), (x, y, z)) = (a + x, b + y, c + z)
 
+# The way from the second to the first
 export sub : (Vec, Vec) -> Vec
 sub((a, b, c), (x, y, z)) = (a - x, b - y, c - z)
 
+# The products of the parts
 export mul : (Vec, Vec) -> Vec
 mul((a, b, c), (x, y, z)) = (a * x, b * y, c * z)
 
+# The same direction, `k` times as long
 export scale : (Vec, f64) -> Vec
 scale((x, y, z), k) = (x * k, y * k, z * k)
 
+# The product of their lengths and the cosine of the angle between them
 export dot : (Vec, Vec) -> f64
 dot((a, b, c), (x, y, z)) = a * x + b * y + c * z
 
+# A direction at right angles to both
 export cross : (Vec, Vec) -> Vec
 cross((a, b, c), (x, y, z)) = (b * z - c * y, c * x - a * z, a * y - b * x)
 
+# How long it is
 export length : Vec -> f64
 length(v) = sqrt(dot(v, v))
 
@@ -35,11 +42,14 @@ mix(a, b, t) = add(a, scale(sub(b, a), t))
 export reflect : (Vec, Vec) -> Vec
 reflect(v, n) = sub(v, scale(n, 2 * dot(v, n)))
 
+# Turned around the x axis, by an angle given as its cosine and sine
 export rotate_x : (Vec, f64, f64) -> Vec
 rotate_x((x, y, z), cos, sin) = (x, y * cos - z * sin, y * sin + z * cos)
 
+# Turned around the y axis
 export rotate_y : (Vec, f64, f64) -> Vec
 rotate_y((x, y, z), cos, sin) = (x * cos + z * sin, y, z * cos - x * sin)
 
+# Turned around the z axis
 export rotate_z : (Vec, f64, f64) -> Vec
 rotate_z((x, y, z), cos, sin) = (x * cos - y * sin, x * sin + y * cos, z)

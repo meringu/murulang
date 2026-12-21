@@ -4,15 +4,25 @@ use crate::diag::Span;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum TypeExpr {
-    Name(String, Span),
+    /// `name`, `module.name` or `name(args)`.
+    Name {
+        module: Option<String>,
+        name: String,
+        args: Vec<TypeExpr>,
+        span: Span,
+    },
     Tuple(Vec<TypeExpr>),
+    List(Box<TypeExpr>),
+    Fn(Box<Signature>),
 }
 
 /// `params` is None for a constant.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Signature {
     pub params: Option<Vec<TypeExpr>>,
     pub result: TypeExpr,
+    /// `->!`: calling it does something.
+    pub effect: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -21,6 +31,16 @@ pub struct SigDecl {
     pub span: Span,
     pub sig: Signature,
     pub exported: bool,
+}
+
+/// `host name : type from "module"`
+#[derive(Debug, Clone)]
+pub struct HostDecl {
+    pub name: String,
+    pub span: Span,
+    pub sig: Signature,
+    pub module: String,
+    pub field: String,
 }
 
 #[derive(Debug, Clone)]
@@ -36,21 +56,38 @@ pub struct Equation {
 #[derive(Debug, Clone)]
 pub struct Import {
     pub name: String,
+    /// `std/math`, or the file in quotes.
     pub file: String,
     pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct CaseDecl {
+    pub name: String,
+    pub span: Span,
+    pub fields: Vec<TypeExpr>,
+}
+
+#[derive(Debug, Clone)]
+pub enum TypeBody {
+    Alias(TypeExpr),
+    /// With only one, this may turn out to be another type's name.
+    Cases(Vec<CaseDecl>),
 }
 
 #[derive(Debug, Clone)]
 pub struct TypeDecl {
     pub name: String,
     pub span: Span,
-    pub ty: TypeExpr,
+    pub params: Vec<u8>,
+    pub body: TypeBody,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct Program {
     pub imports: Vec<Import>,
     pub types: Vec<TypeDecl>,
+    pub hosts: Vec<HostDecl>,
     pub sigs: Vec<SigDecl>,
     pub equations: Vec<Equation>,
 }
@@ -73,7 +110,17 @@ pub enum PatternKind {
     Name(String),
     Number(Number),
     Bool(bool),
+    Text(Vec<u8>),
+    /// `"text" ++ rest`
+    Prefix(Vec<u8>, Box<Pattern>),
     Tuple(Vec<Pattern>),
+    /// The last part is what `..` matches.
+    List(Vec<Pattern>, Option<Box<Pattern>>),
+    Case {
+        module: Option<String>,
+        name: String,
+        args: Vec<Pattern>,
+    },
     Or(Vec<Pattern>),
 }
 
@@ -94,6 +141,7 @@ pub struct Case {
 pub enum ExprKind {
     Number(Number),
     Bool(bool),
+    Text(Vec<u8>),
     /// A local name or a constant; `module` is set for `module.name`.
     Name {
         module: Option<String>,
@@ -103,6 +151,12 @@ pub enum ExprKind {
         module: Option<String>,
         name: String,
         name_span: Span,
+        args: Vec<Expr>,
+    },
+    /// `Some(x)`: a value of a type with cases.
+    Case {
+        module: Option<String>,
+        name: String,
         args: Vec<Expr>,
     },
     Negate(Box<Expr>),
@@ -115,6 +169,10 @@ pub enum ExprKind {
     },
     If(Box<Expr>, Box<Expr>, Box<Expr>),
     Match(Box<Expr>, Vec<Case>),
-    Block(Vec<(Pattern, Expr)>, Box<Expr>),
+    /// A line without a name has no pattern.
+    Block(Vec<(Option<Pattern>, Expr)>, Box<Expr>),
     Tuple(Vec<Expr>),
+    List(Vec<Expr>),
+    Index(Box<Expr>, Box<Expr>),
+    Lambda(Vec<Pattern>, Box<Expr>),
 }

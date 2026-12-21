@@ -1,0 +1,68 @@
+# The snake is a list of squares, its head first. Eat, grow, and don't bite yourself.
+import "canvas.muru"
+import "game.muru"
+import "noise.muru"
+import std/bytes
+import std/list
+
+type Square = (i32, i32)
+
+# The snake, the way it goes, the food, and a count of steps. It waits for the first key.
+type Game = Playing([Square], Square, Square, i32) | Over([Square], i32)
+
+main! = game.play!(start, step, draw!)
+
+size = 18
+
+start : Game
+start = Playing([(5, 9), (4, 9), (3, 9)], (0, 0), (12, 9), 0)
+
+step : (Game, i32) -> Game
+step(Over(snake, ago), keys) if ago > 30 and game.held(keys, game.space) = start
+step(Over(snake, ago), _) = Over(snake, ago + 1)
+step(Playing(snake, way, food, n), keys) =
+  new_way = turn(snake, way, keys)
+  if n % 8 != 0 or new_way == (0, 0) then Playing(snake, new_way, food, n + 1) else move(snake, new_way, food, n)
+
+# The snake can't turn back into its own neck.
+turn(snake, way, keys) =
+  wanted = direction(keys, way)
+  if len(snake) > 1 and ahead(snake, wanted) == snake[1] then way else wanted
+
+direction(keys, _) if game.held(keys, game.left) = (-1, 0)
+direction(keys, _) if game.held(keys, game.right) = (1, 0)
+direction(keys, _) if game.held(keys, game.up) = (0, -1)
+direction(keys, _) if game.held(keys, game.down) = (0, 1)
+direction(_, way) = way
+
+ahead : ([Square], Square) -> Square
+ahead(snake, (dx, dy)) =
+  (x, y) = snake[0]
+  (x + dx, y + dy)
+
+move(snake, way, food, n) =
+  (x, y) = ahead(snake, way)
+  body = if (x, y) == food then snake else slice(snake, 0, len(snake) - 1)
+  if x < 0 or y < 0 or x >= size or y >= size or list.contains(body, (x, y)) then Over(snake, 0)
+  else Playing([(x, y)] ++ body, way, if (x, y) == food then free(snake, n) else food, n + 1)
+
+# A square for new food, away from the snake
+free : ([Square], i32) -> Square
+free(snake, seed) =
+  square = (i32(noise.random(seed, 1) * f64(size)), i32(noise.random(seed, 2) * f64(size)))
+  if list.contains(snake, square) then free(snake, seed + 1) else square
+
+draw!(Playing(snake, way, food, _)) =
+  canvas.clear!((0.09, 0.12, 0.12))
+  if way == (0, 0) then canvas.write!(0.5, 0.3, 0.05, "Press an arrow key", (0.8, 0.8, 0.8)) else ()
+  square!(food, (0.95, 0.4, 0.35))
+  list.each!(snake, part => square!(part, (0.5, 0.85, 0.5)))
+draw!(Over(snake, ago)) =
+  canvas.clear!((0.09, 0.12, 0.12))
+  list.each!(snake, part => square!(part, (0.35, 0.45, 0.4)))
+  canvas.write!(0.5, 0.42, 0.09, "Length " ++ bytes.from_int(i64(len(snake))), (1, 1, 1))
+  if ago > 30 then canvas.write!(0.5, 0.52, 0.045, "Space to play again", (0.8, 0.8, 0.8)) else ()
+
+square!((x, y), colour) =
+  side = 1 / f64(size)
+  canvas.box!(f64(x) * side + 0.002, f64(y) * side + 0.002, side - 0.004, side - 0.004, colour)

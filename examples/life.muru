@@ -1,58 +1,44 @@
-# Conway's Game of Life on a 16 by 16 board whose edges join up.
-# Each i64 holds four rows of 16 cells, one bit each.
-import noise from "noise.wasm"
+# Conway's Game of Life. The board's edges join up. Space scatters new cells.
+import "canvas.muru"
+import "game.muru"
+import "noise.muru"
+import std/list
 
-type Board = (i64, i64, i64, i64)
+# Rows of 32 cells, one bit each, and a count of steps
+type Game = ([i32], i32)
 
-# The board, and a count of steps
-export start : (Board, i32)
-start = ((scatter(1), scatter(2), scatter(3), scatter(4)), 0)
+main! = game.play!((scatter(1), 0), step, draw!)
 
-scatter(seed) = (pair(seed) & pair(seed + 40)) | (pair(seed + 80) & pair(seed + 120))
-pair(seed) = i64(noise.hash(seed, 5)) << 32 ^ i64(noise.hash(seed, 9))
+scatter : i32 -> [i32]
+scatter(seed) = list.map(list.range(0, 32), y => noise.hash(seed, y) & noise.hash(seed, y + 50))
 
-# The board changes 10 times a second. Space scatters new cells.
-export step : ((Board, i32), i32) -> (Board, i32)
-step((board, n), keys) if keys & 16 != 0 = (shuffle(board, n), n + 1)
-step((board, n), _) if n % 6 != 0 = (board, n + 1)
-step((board, n), _) = ((quarter(board, 0), quarter(board, 1), quarter(board, 2), quarter(board, 3)), n + 1)
+# The board changes 10 times a second.
+step : (Game, i32) -> Game
+step((rows, n), keys) if game.held(keys, game.space) = (scatter(n), n + 1)
+step((rows, n), _) if n % 6 != 0 = (rows, n + 1)
+step((rows, n), _) = (list.map(list.range(0, 32), y => next_row(rows, y, 0, 0)), n + 1)
 
-shuffle((a, b, c, d), n) = (a ^ scatter(n), b ^ scatter(n + 1), c ^ scatter(n + 2), d ^ scatter(n + 3))
-
-quarter(board, q) = cells(board, q * 64, 63, 0)
-
-cells(_, _, -1, done) = done
-cells(board, from, n, done) = cells(board, from, n - 1, done << 1 | next(board, from + n))
+next_row(_, _, 32, row) = row
+next_row(rows, y, x, row) = next_row(rows, y, x + 1, row | next(rows, x, y) << x)
 
 # A cell lives with three neighbours, or with two if it was alive.
-next(board, at) =
-  match neighbours(board, at & 15, at >> 4)
+next(rows, x, y) =
+  match neighbours(rows, x, y)
     3 -> 1
-    2 -> cell(board, at & 15, at >> 4)
+    2 -> cell(rows, x, y)
     _ -> 0
 
-neighbours(board, x, y) =
-  cell(board, x - 1, y - 1) + cell(board, x, y - 1) + cell(board, x + 1, y - 1)
-    + cell(board, x - 1, y) + cell(board, x + 1, y)
-    + cell(board, x - 1, y + 1) + cell(board, x, y + 1) + cell(board, x + 1, y + 1)
+neighbours(rows, x, y) =
+  three(rows, x, y - 1) + three(rows, x, y + 1) + cell(rows, x - 1, y) + cell(rows, x + 1, y)
 
-cell : (Board, i32, i32) -> i64
-cell((a, b, c, d), x, y) =
-  rows =
-    match y >> 2 & 3
-      0 -> a
-      1 -> b
-      2 -> c
-      _ -> d
-  rows >> i64((y & 3) * 16 + (x & 15)) & 1
+three(rows, x, y) = cell(rows, x - 1, y) + cell(rows, x, y) + cell(rows, x + 1, y)
 
-export draw : ((Board, i32), f64, f64) -> (f64, f64, f64)
-draw((board, _), x, y) =
-  column = x * 16
-  row = y * 16
-  dx = column - floor(column) - 0.5
-  dy = row - floor(row) - 0.5
-  inside = max(abs(dx), abs(dy)) < 0.43
-  if inside and cell(board, i32(column), i32(row)) == 1 then (0.45, 0.85, 0.6)
-  else if inside then (0.12, 0.15, 0.17)
-  else (0.08, 0.1, 0.11)
+cell : ([i32], i32, i32) -> i32
+cell(rows, x, y) = rows[y & 31] >> (x & 31) & 1
+
+draw!((rows, _)) =
+  canvas.clear!((0.08, 0.1, 0.11))
+  list.each!(list.range(0, 1024), n => draw_cell!(rows, n % 32, n / 32))
+
+draw_cell!(rows, x, y) if cell(rows, x, y) == 0 = ()
+draw_cell!(_, x, y) = canvas.box!(f64(x) / 32 + 0.002, f64(y) / 32 + 0.002, 0.027, 0.027, (0.45, 0.85, 0.6))

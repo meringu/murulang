@@ -1,13 +1,14 @@
 # Using it from JavaScript
 
-A compiled program is an ordinary WebAssembly module without imports. It needs no extra JavaScript to load.
+A compiled program is an ordinary WebAssembly module. One that only works things out has no imports, and needs no extra
+JavaScript to load. One that does things asks its host for them, and the host can be your page.
 
 ## On a web page
 
 Write some functions and export them:
 
 ```muru
-import math from "math.wasm"
+import std/math
 
 export distance : (f64, f64, f64, f64) -> f64
 distance(x1, y1, x2, y2) = math.hypot(x2 - x1, y2 - y1)
@@ -37,13 +38,32 @@ const [q, r] = divide(17, 5);      // 3 and 2
 | `f32`, `f64` | number | number |
 | `bool` | `true`, `false`, 1 or 0 | 1 or 0 |
 | `(A, B)` | each part as its own argument | an array; nested tuples are flattened |
+| `bytes` | not possible | an array of three numbers, described below |
 
 Constants are exported as functions without arguments, so `export limit : i32` is read with `limit()`.
 
+Text as a result is a place in the module's memory. The second number is its address and the third its length:
+
+```js
+const [, at, length] = instance.exports.greeting();
+new TextDecoder().decode(new Uint8Array(instance.exports.memory.buffer, at, length));
+```
+
+Functions that take text, lists or other functions, or that give lists, can't be called from outside the program.
+
 ## Drawing on a canvas
 
-Murulang doesn't draw. It works out colours, and a few lines of JavaScript put them on a canvas. This is in essence what
-the playground does:
+A function that gives the colour of a point is enough for a picture. Export one that gives the colour as a single
+number:
+
+```muru
+import "color.muru"
+
+export pixel : (f64, f64) -> i32
+pixel(x, y) = color.pack((x, y, 0.5))
+```
+
+A few lines of JavaScript put it on a canvas:
 
 ```js
 const size = 512;
@@ -56,17 +76,53 @@ const image = new ImageData(new Uint8ClampedArray(pixels.buffer), size);
 canvas.getContext('2d').putImageData(image, 0, 0);
 ```
 
-Give the colour as one `i32` for this. Each tuple that reaches JavaScript becomes a new array, and one for every point is
-slow. `color.pack` turns three parts into one number.
+Each tuple that reaches JavaScript becomes a new array, and one for every point is slow. That is why `color.pack` turns
+three parts into one number. `color.muru` is one of the [playground's files](/libraries.html#color-muru).
 
-A function depends on nothing but its arguments, so you can split a picture between Web Workers. Give each worker some
-of the rows; they don't need to share anything.
+A pure function depends on nothing but its arguments, so you can split a picture between Web Workers. Give each worker
+some of the rows; they don't need to share anything.
+
+## What a program asks for
+
+A program with a `main!` exports `_start`, which runs it. What it uses from its host are its imports. This one uses a
+function of its own invention, [declared with `host`](/reference.html#functions-of-the-host):
+
+```muru
+host title! : bytes -> () from "page"
+host every! : (f64, i32 ->! ()) -> () from "page"
+
+main! = every!(1, count => title!(if count % 2 == 0 then "Tick" else "Tock"))
+```
+
+The page provides both. Text arrives as an address and a length, and a function as its place in the exported `table`:
+
+```js
+const text = (at, length) => new TextDecoder().decode(new Uint8Array(exports.memory.buffer, at, length));
+const page = {
+  title(at, length) {
+    document.title = text(at, length);
+  },
+  every(seconds, index) {
+    let count = 0;
+    setInterval(() => exports.table.get(index)(count++), seconds * 1000);
+  },
+};
+const { instance } = await WebAssembly.instantiateStreaming(fetch('clock.wasm'), { page });
+const { exports } = instance;
+exports._start();
+```
+
+The playground is such a host. Its [worker](https://github.com/meringu/murulang/blob/main/site/static/worker.js) has the
+functions for `canvas.muru`, `sound.muru` and `game.muru`, and you can copy what you need.
+
+The libraries for files, printing and time use [WASI](https://wasi.dev), under the name `wasi_snapshot_preview1`. Node.js
+has it built in, and the worker above has the part that printing needs.
 
 ## When something goes wrong
 
-Two things make a call throw:
+These make a call throw:
 
-- Dividing a whole number by zero throws a `WebAssembly.RuntimeError`.
+- Dividing a whole number by zero, and `x[i]` with a position that isn't there, throw a `WebAssembly.RuntimeError`.
 - Recursion that goes too deep throws a `RangeError`. [Tail calls](/reference.html#recursion) don't have this limit.
 
 ## The muru command
@@ -81,7 +137,8 @@ cargo install --path crates/muru
 
 | Command | |
 |---|---|
-| `muru run file.muru` | shows what `main` is |
+| `muru run file.muru` | runs `main!`, or shows what `main` is |
+| `muru run file.muru a b` | gives `main!` the arguments `a` and `b` |
 | `muru run file.muru gcd 48 36` | calls an exported function |
 | `muru build file.muru -o out.wasm` | compiles to WebAssembly |
 | `muru check file.muru` | looks for errors only |
@@ -89,22 +146,23 @@ cargo install --path crates/muru
 | `muru types file.wasm` | shows what a compiled module exports |
 | `muru lsp` | the language server, for [editors](/editors.html) |
 
-## Splitting a program into modules
+A program with a `main!` can read and write your files, like any other command. `muru build` makes one into a `.wasm`
+file that other WASI runtimes run too, such as `wasmtime --dir / file.wasm`. [MuruOS](https://muruos.henare.dev) is an
+operating system whose commands are all built this way.
 
-Compile the part you want to share, and import the `.wasm` file from another program in the same folder:
+## Splitting a program into files
 
-```sh
-muru build shapes.muru
-```
+Import the source of another file by its path:
 
 ```muru part
-import shapes from "shapes.wasm"
+import "shapes.muru"
 
 main = shapes.distance(0, 0, 3, 4)
 ```
 
-The types travel inside the `.wasm` file, so you can give it to someone without its source. `muru types shapes.wasm` lists
-them. The functions you use are copied into the new module, which again has no imports.
+You can also give someone a compiled module without its source. After `muru build shapes.muru`, they write
+`import "shapes.wasm"`. The types travel inside the file, and `muru types shapes.wasm` lists them. Either way, the
+functions you use are copied into the new module.
 
 ## Browsers
 

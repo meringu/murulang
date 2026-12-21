@@ -6,18 +6,21 @@ a WebAssembly module.
 ## From text to WebAssembly
 
 1. **Parse.** The lexer turns indentation into blocks, and the parser builds a tree of equations.
-2. **Check.** Type inference gives every expression one type. A second check proves that the equations of each function
-   cover every argument, and names a missing case if they don't.
-3. **Lower.** Equations, guards and patterns become plain `if` expressions on WebAssembly values. Tuples disappear here:
-   a function that takes a pair becomes one that takes two values.
-4. **Optimise.** Described below.
-5. **Generate.** Expressions become instructions, and self-calls become loops.
+2. **Load.** Imported files and libraries go through steps 1 and 3 first.
+3. **Check.** Type inference gives every expression one type, and makes sure that only functions with a `!` have effects.
+   A second check proves that the equations of each function cover every argument, and names a missing case if they
+   don't.
+4. **Lower.** Equations, guards and patterns become plain `if` expressions on WebAssembly values. Tuples disappear here:
+   a function that takes a pair becomes one that takes two values. Functions that work on any type, or take another
+   function, get a copy for each use, and the memory of text and lists is managed from here on.
+5. **Optimise.** Described below.
+6. **Generate.** Expressions become instructions, and self-calls become loops.
 
 Try it: write something in the [playground](/) and open the WebAssembly tab.
 
 ## What purity buys
 
-A Murulang function can only compute a value. It can't print, remember, or change anything. That gives the optimiser
+A function without a `!` can only compute a value. It can't print, remember, or change anything. That gives the optimiser
 freedom that a compiler for C or JavaScript has to prove first, every time:
 
 - A call whose result isn't used can go.
@@ -26,6 +29,8 @@ freedom that a compiler for C or JavaScript has to prove first, every time:
 - `n + sum(n - 1)` can be added up in another order, so that it needs no stack.
 
 It is also why the playground can split a picture between several workers without any coordination.
+
+Calls of functions with a `!`, and everything that touches memory, stay in the order they were written.
 
 ## The optimiser
 
@@ -38,6 +43,7 @@ It repeats these until nothing changes:
 - **Drop**: leave out functions that no export needs.
 
 A test makes 600 random programs, compiles each with and without the optimiser, and checks that the answers are the same.
+Another makes 200 that work on text, lists and trees, and works out for itself what they should print.
 
 ## Recursion without a stack
 
@@ -88,6 +94,35 @@ stack is used.
 
 Functions that tail-call each other use the `return_call` instruction.
 
+## Text, lists and trees in memory
+
+Text and lists are three numbers: the block of memory that holds them, the address of the first item, and how many there
+are. So the rest of a list is the same block with another start, and taking a list apart copies nothing. Constant text has
+no block, because it is part of the module. A type with cases stays in plain values when it is small, such as
+`Option(i32)`, and otherwise becomes the address of a block.
+
+Each block counts how many values use it. The compiler knows where each value is used for the last time, and hands it
+over there instead of counting up and down. When the count reaches zero, the block goes to a list of free ones of its
+size, and the next value of that size takes it. Values never change, so none can come to contain itself, and counting is
+enough.
+
+It also shows when a value is about to be forgotten. `list ++ [x]`, where nothing else uses `list`, puts `x` behind the
+other items in the same block. A function that builds a list one item at a time works like a loop that fills an array,
+although each step gives a new list.
+
+The functions that do this are in
+[`prelude.muru`](https://github.com/meringu/murulang/blob/main/crates/murulang/std/prelude.muru), in Murulang, and a
+program that needs no memory gets none of them. A test checks that programs give back every block they took.
+
+## Functions given to functions
+
+`list.map(names, n => n ++ "!")` doesn't pass a function while it runs. The compiler makes a copy of `list.map` that
+calls the lambda directly, and what the lambda uses from around it becomes extra parameters of the copy. After that,
+the optimiser treats it like any other code, and small ones disappear into the loop.
+
+This is why functions can only be passed along, and not stored: the compiler always has to know which one it is. The
+exception is a function given to the host, which gets a number in the module's table.
+
 ## Modules that know their types
 
 WebAssembly knows `i32` and `f64`, but not that three `f64` values are a colour, or that an `i32` is a `bool`. So the
@@ -98,9 +133,9 @@ mix : ((f64, f64, f64), (f64, f64, f64), f64) -> (f64, f64, f64)
 pack : ((f64, f64, f64)) -> i32
 ```
 
-An import reads that section and checks your calls against it. Then the functions you use are copied into your module,
+An import of a `.wasm` file reads that section and checks your calls against it. Then the functions you use are copied into your module,
 rather than being looked up when it runs. Functions without loops are turned back into expressions first, so even a call
-into a compiled library can be inlined and simplified.
+into a compiled module can be inlined and simplified.
 
 This is closer to a static library than to a `.dll` or `.so` file. The price is that two modules that use the same library
 each have a copy. For functions this small the copy is usually smaller than the code that would connect them.
@@ -133,7 +168,7 @@ The programs are in the `bench` folder of the [repository](https://github.com/me
 
 ## What is missing
 
-- **Arrays, strings and records.** Every value is a number or a fixed group of numbers, and no program uses memory.
-- **Functions as values**, and functions that work on more than one type.
-- **Imports from other languages.** A module from Rust or C doesn't carry Murulang types. A file that declares them could
-  make this possible.
+- **Records**: tuples whose parts have names.
+- **Functions that are stored**, in a list or in another type.
+- **Threads.** A program does one thing at a time, although several copies of it can run at once.
+- **Text and lists from JavaScript.** They can go out of a module, but not in.

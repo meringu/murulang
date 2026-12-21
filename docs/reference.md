@@ -1,7 +1,7 @@
 # Language reference
 
-Murulang is a small, pure, strict functional language. A program is a set of functions, and a compiled program is a small
-WebAssembly module with no imports.
+Murulang is a small, strict functional language. A program is a set of functions, and a compiled program is a small
+WebAssembly module.
 
 ## Files and layout
 
@@ -10,9 +10,9 @@ A source file is UTF-8 text, usually named `something.muru`. `#` starts a commen
 Top-level declarations start in the first column. Everything indented below a declaration belongs to it. Indentation uses
 spaces; a tab is an error.
 
-A **block** is one or more lines at the same indentation: any number of bindings, then one expression, which is the
-block's value. A block can follow `=`, `then`, `else` and `->`. Each of those can also be followed by a single expression
-on the same line.
+A **block** is one or more lines at the same indentation: any number of bindings and calls, then one expression, which is
+the block's value. A block can follow `=`, `then`, `else`, `->` and `=>`. Each of those can also be followed by a single
+expression on the same line.
 
 ```muru
 export hypotenuse : (f64, f64) -> f64
@@ -23,12 +23,15 @@ hypotenuse(a, b) =
 ```
 
 An expression continues onto the next line when that line is indented further, when it starts with an operator other than
-`-`, or inside parentheses. `then` and `else` may also start a line.
+`-`, or inside parentheses and brackets. `then` and `else` may also start a line.
 
 ## Names
 
-Names start with a letter or `_` and continue with letters, digits and `_`. These words are reserved: `and`, `else`,
-`export`, `false`, `if`, `import`, `match`, `not`, `or`, `then`, `true`, `type`.
+Names start with a letter or `_` and continue with letters, digits and `_`. The name of a function that has
+[effects](#effects) ends in `!`. The cases of a type start with a capital letter, and so do types by custom.
+
+These words are reserved: `and`, `else`, `export`, `false`, `host`, `if`, `import`, `match`, `not`, `or`, `then`, `true`,
+`type`.
 
 A local name is given a value once. Giving it another value in the same scope, or in a scope inside it, is an error.
 A local name may hide a function of the same name.
@@ -40,7 +43,11 @@ A local name may hide a function of the same name.
 | `i32`, `i64` | signed whole numbers of 32 and 64 bits; arithmetic wraps around on overflow |
 | `f32`, `f64` | floating-point numbers of 32 and 64 bits |
 | `bool` | `true` and `false` |
+| `bytes` | text, or any other row of bytes |
+| `[A]` | a list of values of one type |
 | `(A, B, ...)` | a tuple of two or more values |
+| `()` | one value, `()`, that says nothing |
+| `A -> B`, `(A, B) -> C` | a function; only for [parameters](#functions-as-arguments) |
 
 `type Name = ...` gives a type another name. The two are interchangeable.
 
@@ -51,7 +58,30 @@ export flip : Point -> Point
 flip((x, y)) = (y, x)
 ```
 
-Tuples are never allocated. The compiler passes each part as a separate WebAssembly value.
+### Types with cases
+
+`type` can also list cases, with `|` between them. A case can hold values, whose types are in parentheses. Using the
+case's name makes a value, and in a pattern it takes the value apart.
+
+```muru = 6
+type Tree = Leaf | Node(Tree, i32, Tree)
+
+main = total(Node(Node(Leaf, 1, Leaf), 2, Node(Leaf, 3, Leaf)))
+
+total(Leaf) = 0
+total(Node(left, n, right)) = total(left) + n + total(right)
+```
+
+A type with one case makes a new type that can't be mixed up with what it holds: `type Metres = Metres(f64)`.
+
+A type can have parameters, written in small letters: `type Pair(a, b) = Pair(a, b)`. These two are part of the language:
+
+```muru part
+type Option(a) = Some(a) | None
+type Result(a) = Ok(a) | Error(bytes)
+```
+
+A type and its cases from an imported file are used with the file's name, as in `file.Kind` and `file.Folder`.
 
 ### Signatures
 
@@ -63,18 +93,39 @@ Tuples are never allocated. The compiler passes each part as a separate WebAssem
 | `half : f64 -> f64` | one argument |
 | `add : (i32, i32) -> i32` | two arguments |
 | `flip : ((f64, f64)) -> (f64, f64)` | one argument, which is a pair |
+| `each! : ([a], a ->! ()) -> ()` | a list of anything, and a function with effects |
 
 A signature is required on exported functions and optional everywhere else. Without one, the compiler works out the type
-from the body and from the calls. A function has one type: the same function can't take an `i32` in one call and an `f64`
-in another.
+from the body and from the calls, and the function has that one type.
 
-### Number literals
+A single small letter stands for any type. A function that works on more than one type needs a signature that says so:
+
+```muru = ("two", 2)
+main = (last(["one", "two"], ""), last([1, 2], 0))
+
+last : ([a], a) -> a
+last([], other) = other
+last([x, ..rest], _) = last(rest, x)
+```
+
+### Literals
 
 `42`, `1_000_000`, `0xff8800` and `0b1010` take whichever number type the surrounding code needs, and are `i32` if
 nothing decides it. `1.5` and `2.5e-3` are `f64`, or `f32` where the surrounding code needs it. Decimal literals must fit
 their type. Hexadecimal and binary literals may use all of its bits, so `0xffffffff` is the `i32` value `-1`.
 
 Nothing else converts by itself. Use `i32(x)`, `i64(x)`, `f32(x)` and `f64(x)`.
+
+`"text"` is a `bytes` value with the UTF-8 of what is between the quotes, which has to be on one line. `'a'` is the number
+of a single byte, 97 here, and takes any whole-number type that it is needed as. Both understand these escapes:
+
+| Escape | Byte |
+|---|---|
+| `\n` `\t` `\r` `\0` | new line, tab, carriage return, zero |
+| `\\` `\"` `\'` | the character itself |
+| `\x1b` | the byte with that hexadecimal number |
+
+`[1, 2, 3]` is a list, and `[]` an empty one.
 
 ## Functions
 
@@ -99,9 +150,13 @@ A function without parameters is a constant, and is used without parentheses.
 |---|---|
 | `name` | anything, and names it |
 | `_` | anything |
-| `0`, `-1`, `2.5`, `true` | that value |
+| `0`, `-1`, `2.5`, `true`, `'a'`, `"text"` | that value |
 | `0 \| 1` | either; the alternatives can't name anything |
 | `(p, q)` | a tuple whose parts match |
+| `Some(p)`, `None` | a value of that case, whose values match |
+| `[p, q]` | a list of two items that match, or two bytes |
+| `[p, ..rest]` | one or more items; `rest` names the others, and may be left out |
+| `"--" ++ rest` | text that starts like that, and names what follows |
 
 ### Guards
 
@@ -115,6 +170,22 @@ sign(0) = 0
 sign(_) = 1
 ```
 
+### Functions as arguments
+
+A parameter can be a function. The argument is the name of a function, one from a library, or one written on the spot:
+`x => x + 1`, or `(x, y) => x + y` for two parameters. What comes before `=>` can be patterns that always match, and what
+comes after it can be a block. It may use the names around it.
+
+```muru = 12
+main = twice(3, n => n * 2)
+
+twice : (a, a -> a) -> a
+twice(x, f) = f(f(x))
+```
+
+Functions are only for passing along. They can't be the result of a function, or be part of a tuple, a list or another
+type. In return, they cost nothing: the compiler makes a copy of `twice` for each function that it is given.
+
 ### Recursion
 
 Murulang has no loops. A call that is the last thing a function does is a **tail call**. A function that tail-calls itself
@@ -124,6 +195,43 @@ stack, however long they run.
 For whole numbers this also covers a self-call whose result is only added to, or multiplied by, something else, as in
 `n * factorial(n - 1)`. Any other recursion uses the stack, which overflows after some tens of thousands of nested calls.
 
+## Effects
+
+Reading, printing, drawing, asking for the time or a random number: these are effects. A function that has one, or calls
+one that does, has a name that ends in `!`. Other functions are pure: they give the same result for the same arguments,
+and calling them changes nothing.
+
+- Only a function whose name ends in `!` can use another one that does.
+- A pure function can be used anywhere.
+- The type of a parameter that is a function with effects is written with `->!`, and its name ends in `!` too. A pure
+  function can be given for it.
+- Each line of a block runs in order. A line that isn't the last has to give `()`, or its value has to be given a name.
+  `_ =` drops it.
+- A function without parameters runs each time that it is mentioned. `time.now!` can give a different time every time.
+
+```muru prints = 1\n4\n9
+import std/bytes
+import std/io
+
+main! = each!([1, 2, 3], n => io.print!(bytes.from_int(n * n) ++ "\n"))
+
+each! : ([a], a ->! ()) -> ()
+each!([], _) = ()
+each!([x, ..rest], act!) =
+  act!(x)
+  each!(rest, act!)
+```
+
+### main
+
+A program is run in one of two ways.
+
+`main = ...` is a constant. `muru run` and the playground show its value.
+
+`main! = ...` is a command, and starts when the program does. `main!(args) = ...` gets the arguments that the
+command was given as a list of `bytes`, without the name of the command. If it gives an `i32`, that is the command's exit
+status, where 0 says that all went well. If it gives `()`, the status is 0.
+
 ## Expressions
 
 ### Operators
@@ -132,23 +240,27 @@ From tightest to loosest:
 
 | Operators | Meaning | Works on |
 |---|---|---|
+| `x[i]` | the item or byte at a position, from 0 | lists and `bytes` |
 | `-x` | negation | numbers |
 | `*` `/` `%` | multiply, divide, remainder | numbers |
 | `+` `-` | add, subtract | numbers |
+| `++` | join | lists and `bytes` |
 | `<<` `>>` `>>>` | shift left, shift right keeping the sign, shift right filling with zeros | whole numbers |
 | `&` | bitwise and | whole numbers |
 | `^` | bitwise exclusive or | whole numbers |
 | `\|` | bitwise or | whole numbers |
-| `==` `!=` `<` `<=` `>` `>=` | comparison; gives a `bool` | numbers; `==` and `!=` also on `bool` |
+| `==` `!=` `<` `<=` `>` `>=` | comparison; gives a `bool` | everything but functions |
 | `not` | logical not | `bool` |
 | `and` | true if both are; skips the right side if the left is false | `bool` |
 | `or` | true if either is; skips the right side if the left is true | `bool` |
 | `\|>` | `x \|> f(y)` means `f(x, y)` | any call |
 
-Comparisons don't chain: write `0 < x and x < 10`.
+Comparisons don't chain: write `0 < x and x < 10`. Text, lists and tuples are compared part by part from the front, and
+of two that start the same the shorter one comes first. Cases are in the order that the type lists them.
 
 Whole-number division rounds towards zero, and `%` takes the sign of its left side. Dividing a whole number by zero stops
-the program with an error. Dividing a floating-point number by zero gives infinity or NaN.
+the program with an error, and so does `x[i]` with a position that isn't there. Dividing a floating-point number by zero
+gives infinity or NaN.
 
 ### if
 
@@ -173,7 +285,7 @@ leap(y) = y % 4 == 0 and (y % 100 != 0 or y % 400 == 0)
 
 ### Bindings
 
-`name = value` inside a block names a value. `(a, b) = value` takes a tuple apart.
+`name = value` inside a block names a value. A pattern that always matches takes it apart.
 
 ```muru = 302
 main =
@@ -194,33 +306,84 @@ divide(a, b) = (a / b, a % b)
 | `popcount(x)` `leading_zeros(x)` `trailing_zeros(x)` | bit counts | whole numbers |
 | `rotate_left(x, n)` `rotate_right(x, n)` | `x` with its bits rotated | whole numbers |
 | `to_bits(x)` `from_bits(n)` | the bits of an `f64` as an `i64`, and back | `f64`, `i64` |
+| `len(x)` | how many items or bytes there are, as an `i32` | lists and `bytes` |
+| `slice(x, from, to)` | the part from position `from` up to, but not including, `to` | lists and `bytes` |
+| `byte(n)` | one byte, from the lowest 8 bits of `n` | `i32` |
 
 Converting a floating-point number to a whole number drops the fraction. Values that don't fit become the nearest one
 that does, and NaN becomes 0.
+
+`slice` gives what there is: positions outside of the list or text are moved to its nearest end.
 
 A function of your own with the same name as a built-in one replaces it.
 
 ## Modules
 
-`export name : type` makes a function callable from outside. `main` is always exported, takes no arguments, and doesn't
+`export name : type` makes a function callable from outside the file. `main` and `main!` are always exported, and don't
 need a signature.
 
-`import name from "file.wasm"` uses another Murulang module. Its exports are called as `name.function(...)`.
+| Import | Finds |
+|---|---|
+| `import std/math` | a [library](/libraries.html) that comes with Murulang |
+| `import "parts/shape.muru"` | a source file, from the folder of the file that imports it |
+| `import "shape.wasm"` | a module that `muru build` made, for when you don't have its source |
+
+The functions are used as `math.sin(...)`: the name is the last part of the path, without its ending. `as` gives another
+one, as in `import "shape.muru" as s`. Two files can't import each other.
 
 ```muru = 0.49999999999999994
-import math from "math.wasm"
+import std/math
 
 main = math.sin(math.pi / 6)
 ```
 
-The compiler looks for the file next to the source file, then among the [libraries it comes with](/libraries.html). It
-copies the functions you use into your module, so the result still has no imports.
+What you use is copied into your module, so a program is always a single file.
 
-A module compiled by Murulang carries the types of its exports in a custom section named `murulang`. That is what makes
-imports type-checked. Modules from other languages don't have the section and can't be imported yet.
+Import the source where you can. It has everything that the file exports: functions on any type, functions with effects,
+and the types themselves.
+
+A `.wasm` file offers less, but is just as strictly checked. `muru build` writes the types of its exports in a custom
+section named `murulang`, and a wrong argument is an error in your program. Only pure functions that work on numbers,
+bools and tuples of them can be used. A module from another compiler has no such section and is refused; run it next to
+your program and use it through [`host`](#functions-of-the-host).
+
+## Functions of the host
+
+A program can ask what runs it for functions. `host` names one, with its type and the module that WebAssembly looks for
+it in:
+
+```muru part
+host beep! : (f64, i32) -> () from "speaker"
+```
+
+The host is asked for `beep` from `speaker`, without the `!`. A host function without a `!` is taken to be pure, so
+calls to it may be shared or left out.
+
+| Type | What the host gets |
+|---|---|
+| numbers and `bool` | a WebAssembly value; a `bool` is an `i32` of 0 or 1 |
+| a tuple | a value for each part |
+| `bytes` | the address and the length, in the exported `memory`; only valid during the call |
+| a function | its place in the exported `table`; it can't use names from around it |
+| a type that is a small letter | values that the host may keep, and give to a function from the same call |
+
+Results can be numbers, bools, tuples of them, and values of a type that is a small letter.
+
+`main!` programs use the functions of [WASI](https://wasi.dev) through the libraries, so that any WASI host can run
+them. [Using it from JavaScript](/javascript.html#what-a-program-asks-for) shows how to be one.
+
+## Memory
+
+Numbers, bools, tuples and small types with cases are never put in memory. Text, lists and larger types are, and their
+memory is used again as soon as the last use is over. There is no garbage collector, and so no pauses. A value can't
+contain itself, so nothing is missed.
+
+`++` and list patterns on a value that isn't used again change it in place instead of copying it.
 
 ## What the compiler may change
 
-A function can't do anything except return a value, so the compiler is free to skip calls whose result isn't used,
-compute something once instead of twice, and change the order of work. The result is the same, with one exception: a value
-that is never used may never be computed, so a division by zero or an endless recursion hidden in it may not happen.
+The compiler is free to skip calls of pure functions whose result isn't used, compute something once instead of twice, and
+change the order of work. The result is the same, with one exception: a value that is never used may never be computed, so
+a division by zero or an endless recursion hidden in it may not happen.
+
+Functions with effects run exactly when the program says, in order.

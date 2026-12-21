@@ -1,0 +1,66 @@
+# Reads sums such as "2 + 3 * (4 - 1)", and works them out in two steps: text to a tree, and the tree to a number.
+import std/bytes
+import std/io
+import std/list
+
+type Sum = Number(f64) | Operation(Sum, i32, Sum)
+
+main! = list.each!(["1 + 2 + 3", "2 + 3 * 4", "(2 + 3) * 4", "10 / 4 - 1", "2 * (3 + 4) * 5", "2 +"], show!)
+
+show!(text) = io.print!(bytes.pad_left(text, 16) ++ " = " ++ answer(text) ++ "\n")
+
+answer(text) =
+  match sum(spaced(text))
+    Some((tree, [])) -> bytes.from_float(value(tree), 2)
+    _ -> "that isn't a sum"
+
+value : Sum -> f64
+value(Number(n)) = n
+value(Operation(a, '+', b)) = value(a) + value(b)
+value(Operation(a, '-', b)) = value(a) - value(b)
+value(Operation(a, '*', b)) = value(a) * value(b)
+value(Operation(a, _, b)) = value(a) / value(b)
+
+# Every number, sign and parenthesis on its own
+spaced(text) = bytes.words(bytes.join(list.map(bytes.characters(text), apart), ""))
+apart(c) = if bytes.contains("+-*/()", c) then " " ++ c ++ " " else c
+
+# Each of these reads one part from the front, and gives it with the words that are left.
+
+sum : [bytes] -> Option((Sum, [bytes]))
+sum(words) =
+  match product(words)
+    Some((left, rest)) -> longer_sum(left, rest)
+    None -> None
+
+longer_sum : (Sum, [bytes]) -> Option((Sum, [bytes]))
+longer_sum(left, [sign, ..words]) if sign == "+" or sign == "-" =
+  match product(words)
+    Some((right, rest)) -> longer_sum(Operation(left, sign[0], right), rest)
+    None -> None
+longer_sum(left, words) = Some((left, words))
+
+product : [bytes] -> Option((Sum, [bytes]))
+product(words) =
+  match value_of(words)
+    Some((left, rest)) -> longer_product(left, rest)
+    None -> None
+
+longer_product : (Sum, [bytes]) -> Option((Sum, [bytes]))
+longer_product(left, [sign, ..words]) if sign == "*" or sign == "/" =
+  match value_of(words)
+    Some((right, rest)) -> longer_product(Operation(left, sign[0], right), rest)
+    None -> None
+longer_product(left, words) = Some((left, words))
+
+# A number, or a whole sum in parentheses
+value_of : [bytes] -> Option((Sum, [bytes]))
+value_of(["(", ..words]) =
+  match sum(words)
+    Some((inner, [")", ..rest])) -> Some((inner, rest))
+    _ -> None
+value_of([word, ..rest]) =
+  match bytes.to_float(word)
+    Some(n) -> Some((Number(n), rest))
+    None -> None
+value_of([]) = None

@@ -1,0 +1,32 @@
+# Counts how often each word occurs, and prints the most common ones.
+import std/bytes
+import std/io
+import std/list
+
+rhyme =
+  "If you see a fairy ring in a field of grass, "
+    ++ "very lightly step around, tiptoe as you pass; "
+    ++ "last night fairies frolicked there, and they're sleeping somewhere near. "
+    ++ "If you see a tiny fay lying fast asleep, "
+    ++ "shut your eyes and run away, do not stay or peep."
+
+main! =
+  counted = count(list.sort(words(rhyme), (a, b) => a < b), [])
+  top = slice(list.sort(counted, ((_, n), (_, m)) => n > m), 0, 6)
+  list.each!(top, ((word, n)) => io.print!(line(word, n)))
+
+line(word, n) = bytes.pad_right(word, 8) ++ bytes.repeat("#", n) ++ " " ++ bytes.from_int(i64(n)) ++ "\n"
+
+words(text) = list.map(bytes.words(bytes.lower(text)), clean)
+
+clean(word) = list.fold(bytes.characters(word), "", (out, c) => if c >= "a" and c <= "z" then out ++ c else out)
+
+# After sorting, the same words are next to each other.
+count : ([bytes], [(bytes, i32)]) -> [(bytes, i32)]
+count([], counts) = counts
+count([word, ..rest], counts) =
+  same = run(rest, word, 1)
+  count(slice(rest, same - 1, len(rest)), counts ++ [(word, same)])
+
+run([next, ..rest], word, n) if next == word = run(rest, word, n + 1)
+run(_, _, n) = n

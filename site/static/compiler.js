@@ -1,21 +1,32 @@
 // The compiler, itself a WebAssembly module. See crates/web/src/lib.rs for its interface.
 
 const module = WebAssembly.compileStreaming(fetch('/compiler.wasm'));
+const files = fetch('/examples.json').then((r) => r.json());
 let compiler;
 
+/** Puts text in the compiler's memory, and gives it to one of its functions. */
+function give(c, name, source) {
+  const text = new TextEncoder().encode(source);
+  const room = c.alloc(text.length);
+  new Uint8Array(c.memory.buffer, room, text.length).set(text);
+  return c[name](room, text.length);
+}
+
 async function ready() {
-  compiler ??= (await WebAssembly.instantiate(await module, {})).exports;
+  if (!compiler) {
+    const all = Object.entries(await files);
+    const { exports } = await WebAssembly.instantiate(await module, {});
+    for (const [name, text] of all) give(exports, 'library', `${name}.muru\0${text}`);
+    compiler = exports;
+  }
   return compiler;
 }
 
 async function call(name, source) {
   const c = await ready();
-  const text = new TextEncoder().encode(source);
   let at;
   try {
-    const room = c.alloc(text.length);
-    new Uint8Array(c.memory.buffer, room, text.length).set(text);
-    at = c[name](room, text.length);
+    at = give(c, name, source);
   } catch (e) {
     compiler = undefined; // its memory can't be trusted after a crash
     throw e;
@@ -44,6 +55,9 @@ export async function compile(source) {
 }
 
 export const highlight = async (source) => read(await call('highlight', source));
+
+/** The examples, by name. Programs can import them. */
+export const examples = files;
 
 /** Every name in the program: [start, end, 'name : type', description or null]. */
 export const names = (source) => call('names', source).then((b) => JSON.parse(read(b)), () => []);

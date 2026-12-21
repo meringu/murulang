@@ -168,7 +168,7 @@ export class Editor {
       e.preventDefault();
       const before = text.slice(line, start);
       const code = before.replace(/#.*/, '').trimEnd();
-      const opens = /(^|[^=!<>])=$|->$|\b(then|else)$|\bmatch\b(?!.*->)/.test(code);
+      const opens = /(^|[^=!<>])=$|[-=]>$|\b(then|else)$|\bmatch\b(?!.*->)/.test(code);
       this.#insert(`\n${before.match(/^ */)[0]}${opens ? '  ' : ''}`);
     }
     this.#leaving = false;

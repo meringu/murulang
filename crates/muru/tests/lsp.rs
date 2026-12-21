@@ -85,7 +85,7 @@ impl Drop for Editor {
 }
 
 const PROGRAM: &str = "\
-import math from \"math.wasm\"
+import std/math
 # Half of a number. Kōwhai 🌼
 half(x) = x / 2
 main =
@@ -129,6 +129,25 @@ fn an_editing_session() {
     let refused =
         e.ask("textDocument/rename", json!({ "textDocument": { "uri": URI }, "position": at, "newName": "if" }));
     assert!(refused["message"].as_str().unwrap().contains("can't be used"));
+}
+
+#[test]
+fn names_with_effects() {
+    let mut e = Editor::new();
+    assert_eq!(
+        e.open("import std/io\nmain! = greet!(\"you\")\ngreet!(who) = io.print!(\"Hello \" ++ who)\n"),
+        json!([])
+    );
+    let hover = e.ask_at("textDocument/hover", 1, 10);
+    assert!(hover["contents"]["value"].as_str().unwrap().contains("greet! : bytes -> ()"), "{hover}");
+    let position = json!({ "line": 1, "character": 10 });
+    let edit = e
+        .ask("textDocument/rename", json!({ "textDocument": { "uri": URI }, "position": position, "newName": "hail" }));
+    assert_eq!(edit["changes"][URI].as_array().unwrap().len(), 2);
+    assert_eq!(edit["changes"][URI][0]["newText"], "hail!");
+    e.open("import std/\n");
+    let items = e.ask_at("textDocument/completion", 0, 11);
+    assert!(items.as_array().unwrap().iter().any(|i| i["label"] == "bytes"), "{items}");
 }
 
 #[test]

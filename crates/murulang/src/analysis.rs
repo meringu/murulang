@@ -3,8 +3,10 @@
 use crate::check;
 pub use crate::check::{Name, Origin};
 use crate::diag::{Diag, Span};
+use crate::load::Loader;
+use crate::parser;
 use crate::types::FnTy;
-use crate::{load_imports, parser, std_modules};
+use std::collections::HashMap;
 
 /// An imported module: its name, its file, and its exports.
 pub type Module = (String, String, Vec<(String, FnTy)>);
@@ -14,6 +16,8 @@ pub struct Analysis {
     /// Every place that names a value or function, in order.
     pub names: Vec<Name>,
     pub modules: Vec<Module>,
+    /// The source of every module that has one, by its file.
+    sources: HashMap<String, String>,
 }
 
 /// Built-in functions: name, parameters, and what they do.
@@ -46,32 +50,37 @@ pub const BUILTIN_DOCS: &[(&str, &str, &str)] = &[
     ("rotate_right", "x, n", "Moves the bits of `x` right by `n`; those that fall off come back on the left."),
     ("to_bits", "x", "The bits of an `f64`, as an `i64`."),
     ("from_bits", "n", "The `f64` whose bits are `n`."),
+    ("len", "x", "How many bytes or items there are."),
+    ("slice", "x, from, to", "The bytes or items from position `from` up to, but not including, `to`."),
+    ("byte", "n", "One byte, with the lowest 8 bits of `n`."),
 ];
 
 pub fn analyse(source: &str, files: &dyn Fn(&str) -> Option<Vec<u8>>) -> Analysis {
     let (program, mut diagnostics) = parser::parse_partly(source);
     let broken = !diagnostics.is_empty();
-    let (_, types, errors) = load_imports(&program, files);
+    let mut loader = Loader::new(files);
+    let (imports, errors) = loader.imports(&program, "");
     let missing_module = !errors.is_empty();
     diagnostics.extend(errors);
-    let (result, names) = check::check_with_names(&program, &types);
+    let modules = imports
+        .iter()
+        .map(|(name, m)| {
+            let module = &loader.world.modules[*m];
+            let mut exports: Vec<_> =
+                module.exports.iter().map(|(n, f)| (n.clone(), loader.world.fns[*f].ty.clone())).collect();
+            exports.sort_by(|a, b| a.0.cmp(&b.0));
+            (name.clone(), module.file.clone(), exports)
+        })
+        .collect();
+    let (result, names) = check::check(&program, "", &mut loader.world, &imports);
     // With a declaration or module missing, further errors would mostly be about that.
     if !broken && !missing_module {
         match result {
-            Ok(c) => diagnostics.extend(c.warnings),
+            Ok((_, warnings)) => diagnostics.extend(warnings),
             Err(e) => diagnostics.extend(e),
         }
     }
-    let modules = types
-        .into_iter()
-        .map(|m| {
-            let file = program.imports.iter().find(|i| i.name == m.name).map_or(String::new(), |i| i.file.clone());
-            let mut exports: Vec<_> = m.exports.into_iter().collect();
-            exports.sort_by(|a, b| a.0.cmp(&b.0));
-            (m.name, file, exports)
-        })
-        .collect();
-    Analysis { diagnostics, names, modules }
+    Analysis { diagnostics, names, modules, sources: loader.sources }
 }
 
 impl Analysis {
@@ -92,16 +101,22 @@ impl Analysis {
             Origin::Function(start) => comment_above(source, *start),
             Origin::Module(m) => {
                 let file = &self.modules.iter().find(|x| x.0 == *m)?.1;
-                library_doc(file, &name.name)
+                self.export_doc(file, &name.name)
             }
             Origin::Builtin => BUILTIN_DOCS.iter().find(|b| b.0 == name.name).map(|b| b.2.to_string()),
         }
     }
 }
 
-/// The comment above an export of a library that comes with Murulang.
-pub fn library_doc(file: &str, export: &str) -> Option<String> {
-    let source = std_modules::source(file)?;
+impl Analysis {
+    /// The comment above an export of an imported module.
+    pub fn export_doc(&self, file: &str, export: &str) -> Option<String> {
+        export_doc(self.sources.get(file)?, export)
+    }
+}
+
+/// The comment above an export in the source of its module.
+pub fn export_doc(source: &str, export: &str) -> Option<String> {
     let at = source.find(&format!("\nexport {export} :"))? + 1;
     comment_above(source, Span::new(at, at))
 }

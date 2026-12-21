@@ -1,11 +1,13 @@
 # A shape can be a function that says how far a point is from its edge:
 # negative inside, positive outside.
-import color from "color.wasm"
+import "canvas.muru"
+import "color.muru"
 
 type Color = (f64, f64, f64)
 
-export pixel : (f64, f64) -> Color
-pixel(x, y) =
+main! = canvas.picture!(shapes)
+
+shapes(x, y) =
   (0.96, 0.94, 0.88)
     |> paint(circle(x - 0.35, y - 0.4, 0.22), (0.85, 0.3, 0.2))
     |> paint(box(x - 0.62, y - 0.62, 0.2, 0.15), (0.1, 0.45, 0.5))

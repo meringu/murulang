@@ -1,8 +1,10 @@
 # Waves spread from the pointer and from two fixed points, and add up.
-import math from "math.wasm"
+import "canvas.muru"
+import std/math
 
-export pixel : (f64, f64, f64, f64, f64) -> (f64, f64, f64)
-pixel(x, y, t, mx, my) =
+main! = canvas.follow!(ripples)
+
+ripples(x, y, t, mx, my) =
   height = wave(x - mx, y - my, t) + wave(x - 0.2, y - 0.25, t) + wave(x - 0.8, y - 0.7, t)
   light = 0.5 + height * 0.3
   (light * 0.35, 0.2 + light * 0.6, 0.35 + light * 0.6)

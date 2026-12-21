@@ -1,9 +1,11 @@
 # `sound` is called for every sample, with the time in seconds.
 # Its result is the position of the loudspeaker, from -1 to 1.
-import math from "math.wasm"
+import "sound.muru"
+import std/math
 
-export sound : f64 -> f64
-sound(t) =
+main! = sound.play!(melody)
+
+melody(t) =
   beat = t * 4
   lead = pluck(note(i32(beat) & 15), math.fract(beat) / 4)
   bass = pluck(root((i32(beat) >> 2) & 3), math.fract(beat / 4)) * 0.8

@@ -41,8 +41,8 @@ const colors = (canvas) =>
   canvas.evaluate((c) => {
     const { data } = c.getContext('2d').getImageData(0, 0, c.width, c.height);
     const seen = new Set();
-    for (let i = 0; i < 1024; i++) {
-      const at = (Math.floor((i % 32) * c.width / 32) + Math.floor(Math.floor(i / 32) * c.height / 32) * c.width) * 4;
+    for (let i = 0; i < 37 * 37; i++) {
+      const at = (Math.floor(((i % 37) * c.width) / 37) + Math.floor((Math.floor(i / 37) * c.height) / 37) * c.width) * 4;
       if (data[at + 3]) seen.add((data[at] << 16) | (data[at + 1] << 8) | data[at + 2]);
     }
     return seen.size;
@@ -65,16 +65,18 @@ const see = (page, selector, text) => until(`${selector} shows ${text}`, async (
 test('every example works', async (t) => {
   const page = await open(t, '/');
   const ids = await page.$$eval('#example option', (all) => all.map((o) => o.value).filter(Boolean));
-  assert.ok(ids.length > 25);
+  assert.ok(ids.length > 35);
   for (const id of ids) {
     await page.goto(`${url}/#${id}`);
     await page.reload();
     await compiled(page);
     assert.equal(await page.inputValue('#example'), id);
     assert.equal(await page.textContent('#problems'), '', id);
-    const stage = await page.isVisible('#stage');
-    if (stage) await until(`${id} draws`, async () => (await colors(page.locator('#picture'))) > 2);
-    else if (await page.isHidden('#sound')) await until(`${id} has a value`, async () => /\d/.test(await page.textContent('.value output')));
+    const source = await page.inputValue('#source');
+    if (/import "canvas.muru"/.test(source)) await until(`${id} draws`, async () => (await colors(page.locator('#picture'))) > 1);
+    else if (await page.isHidden('#sound') && !['canvas', 'sound', 'game', 'color', 'noise', 'vec'].includes(id)) {
+      await until(`${id} has a value`, async () => /\d/.test(await page.textContent('#output')));
+    }
     assert.ok(await page.isHidden('#stopped'), id);
   }
 });
@@ -106,6 +108,29 @@ test('programs that never end are stopped', async (t) => {
   await until('it recovers', async () => (await page.textContent('.value output')) === '7');
 });
 
+test('programs print, and say how they ended', async (t) => {
+  const page = await open(t, '/#words');
+  await see(page, '#console', 'a       ### 3');
+  await write(
+    page,
+    'import std/io\nimport std/process\nimport std/time\n\nmain! =\n  io.print!("one <b>\\n")\n  time.sleep!(100_000_000)\n  io.warn!("two")\n  process.exit!(3)\n',
+  );
+  await see(page, '#console', 'one <b>\ntwo\n');
+  assert.equal(await page.textContent('#console .error'), 'two\n');
+  await see(page, '#values', 'status 3');
+  await write(page, 'import std/io\n\nmain! = forever!(0)\n\nforever! : i32 -> ()\nforever!(n) =\n  io.print!("again\\n")\n  forever!(n + 1)\n');
+  await until('it is stopped', () => page.isVisible('#stopped'));
+  assert.match(await page.textContent('#stopped'), /more than a million/);
+  await write(page, 'import std/io\n\nmain! =\n  io.print!("first\\n")\n  _ = [1, 2][byte(0)[0] + 2]\n  ()\n');
+  await see(page, '#stopped', 'isn’t in its list');
+  await see(page, '#console', 'first');
+  await write(page, 'main = ("kōwhai", true, [1] == [1])\n');
+  await see(page, '.value output', '("kōwhai", true, true)');
+  assert.ok(await page.isHidden('#console'));
+  await write(page, 'host beep! : () from "speaker"\n\nmain! = beep!\n');
+  await see(page, '#values', 'which the playground doesn’t have');
+});
+
 test('functions can be called', async (t) => {
   const page = await open(t, '/#hello');
   await compiled(page);
@@ -128,12 +153,25 @@ test('functions can be called', async (t) => {
 test('games listen to keys and buttons', async (t) => {
   const page = await open(t, '/#hello');
   await compiled(page);
-  await write(page, 'export start : f64\nstart = 0.5\n\nexport step : (f64, i32) -> f64\nstep(x, keys) = x + f64(keys >> 1 & 1) * 0.01 - f64(keys & 1) * 0.01\n\nexport draw : (f64, f64, f64) -> i32\ndraw(at, x, _) = if x < at then 0xffffff else 0x000000\n');
+  await write(
+    page,
+    `import "canvas.muru"
+import "game.muru"
+
+main! = game.play!([0.5], step, draw!)
+
+step(places, keys) = [places[0] + game.across(keys) * 0.01]
+
+draw!(places) =
+  canvas.clear!((0, 0, 0))
+  canvas.box!(0, 0, places[0], 1, (1, 1, 1))
+`,
+  );
   const edge = () =>
     page.locator('#picture').evaluate((c) => {
       const { data } = c.getContext('2d').getImageData(0, 0, c.width, 1);
       let n = 0;
-      while (n < c.width && data[n * 4]) n++;
+      while (n < c.width && data[n * 4] > 127) n++;
       return n / c.width;
     });
   await until('it starts', async () => Math.abs((await edge()) - 0.5) < 0.01);
@@ -168,7 +206,7 @@ test('sound plays, and changes while it plays', async (t) => {
       return data.some((v) => v);
     });
   await until('a wave shows', loud);
-  await write(page, 'export sound : f64 -> f64\nsound(_) = 0\n');
+  await write(page, 'import "sound.muru"\n\nmain! = sound.play!(_ => 0)\n');
   await until('it is silent', async () => !(await loud()));
   assert.equal(await page.textContent('#listen'), 'Stop sound');
   await write(page, 'main = 1\n');
@@ -205,8 +243,7 @@ test('the editor works from the keyboard', async (t) => {
 test('types show on hover', async (t) => {
   const page = await open(t, '/#hello');
   await compiled(page);
-  await write(page, 'import math from "math.wasm"\n\nmain = math.sqrt2\n');
-  await write(page, 'import math from "math.wasm"\n\nmain = math.sin(1)\n');
+  await write(page, 'import std/math\n\nmain = math.sin(1)\n');
   const box = await page.locator('#source').boundingBox();
   await until('the tip', async () => {
     const width = await page.evaluate(() => {
@@ -268,7 +305,7 @@ test('the documentation draws its pictures', async (t) => {
     assert.ok(canvases.length > 2);
     for (const canvas of canvases) {
       await canvas.scrollIntoViewIfNeeded();
-      await until(`a picture on ${path}`, async () => (await colors(canvas)) > 1);
+      await until(`a picture on ${path}, ${await canvas.getAttribute('data-example')}`, async () => (await colors(canvas)) > 1);
     }
   }
 });

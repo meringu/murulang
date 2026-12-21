@@ -1,0 +1,16 @@
+# Numbers that nobody can predict
+
+import std/wasi
+
+# A number of random bytes
+export bytes! : i32 -> bytes
+bytes!(count) = wasi.random!(count)
+
+# A whole number from 0 up to, but not including, `limit`
+export below! : i32 -> i32
+below!(limit) if limit < 1 = 0
+below!(limit) = i32((whole(wasi.random!(8), 0) & 0x7fffffffffffffff) % i64(limit))
+
+whole : (bytes, i64) -> i64
+whole("", out) = out
+whole([b, ..rest], out) = whole(rest, out << 8 | i64(b))

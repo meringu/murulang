@@ -1,9 +1,11 @@
 # The third parameter is the time in seconds.
-import math from "math.wasm"
-import color from "color.wasm"
+import "canvas.muru"
+import std/math
+import "color.muru"
 
-export pixel : (f64, f64, f64) -> (f64, f64, f64)
-pixel(x, y, t) =
+main! = canvas.animate!(plasma)
+
+plasma(x, y, t) =
   a = math.sin(x * 9 + t)
   b = math.sin(y * 7 - t * 1.3)
   c = math.sin((x + y) * 6 + t * 0.7)

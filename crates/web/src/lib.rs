@@ -1,6 +1,7 @@
 //! The compiler as a WebAssembly module with a plain interface:
 //!
 //! - `alloc(n)` gives room for `n` bytes of source text.
+//! - `library(ptr, n)` adds a file that programs can import: its name, a zero byte, and its text.
 //! - `compile(ptr, n)`, `highlight(ptr, n)` and `names(ptr, n)` take that text and free it. They return the address of a result: its
 //!   length in 4 bytes, then the bytes.
 //! - `release(ptr)` frees a result.
@@ -9,6 +10,16 @@
 
 use murulang::diag::Diag;
 use murulang::types::{FnTy, Ty};
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+thread_local! {
+    static FILES: RefCell<HashMap<String, Vec<u8>>> = RefCell::default();
+}
+
+fn file(name: &str) -> Option<Vec<u8>> {
+    FILES.with_borrow(|files| files.get(name).cloned())
+}
 
 #[unsafe(no_mangle)]
 pub extern "C" fn alloc(n: usize) -> *mut u8 {
@@ -40,6 +51,17 @@ pub unsafe extern "C" fn release(ptr: *mut u8) {
 /// # Safety
 /// `ptr` comes from `alloc(n)` and isn't used again.
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn library(ptr: *mut u8, n: usize) {
+    let bytes = unsafe { take(ptr, n) };
+    if let Some(end) = bytes.iter().position(|b| *b == 0) {
+        let name = String::from_utf8_lossy(&bytes[..end]).into_owned();
+        FILES.with_borrow_mut(|files| files.insert(name, bytes[end + 1..].to_vec()));
+    }
+}
+
+/// # Safety
+/// `ptr` comes from `alloc(n)` and isn't used again.
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn highlight(ptr: *mut u8, n: usize) -> *mut u8 {
     let source = String::from_utf8_lossy(&unsafe { take(ptr, n) }).into_owned();
     give(murulang::highlight::html(&source).as_bytes())
@@ -50,13 +72,16 @@ pub unsafe extern "C" fn highlight(ptr: *mut u8, n: usize) -> *mut u8 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn compile(ptr: *mut u8, n: usize) -> *mut u8 {
     let source = String::from_utf8_lossy(&unsafe { take(ptr, n) }).into_owned();
-    let (json, wasm) = match murulang::compile(&source, &|_| None) {
+    let (json, wasm) = match murulang::compile(&source, &file) {
         Ok(o) => {
             let exports: Vec<String> = o.exports.iter().map(|(n, t)| export(n, t)).collect();
+            let needs: Vec<String> =
+                o.needs.iter().map(|n| format!("[{},{}]", quote(&n.module), quote(&n.field))).collect();
             let json = format!(
-                "{{\"ok\":true,\"diagnostics\":{},\"exports\":[{}],\"wat\":{}}}",
+                "{{\"ok\":true,\"diagnostics\":{},\"exports\":[{}],\"needs\":[{}],\"wat\":{}}}",
                 diagnostics(&source, &o.warnings),
                 exports.join(","),
+                needs.join(","),
                 quote(&o.wat),
             );
             (json, o.wasm)
@@ -76,7 +101,7 @@ pub unsafe extern "C" fn compile(ptr: *mut u8, n: usize) -> *mut u8 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn names(ptr: *mut u8, n: usize) -> *mut u8 {
     let source = String::from_utf8_lossy(&unsafe { take(ptr, n) }).into_owned();
-    let analysis = murulang::analysis::analyse(&source, &|_| None);
+    let analysis = murulang::analysis::analyse(&source, &file);
     let at = |byte: usize| source[..byte].encode_utf16().count();
     let items: Vec<String> = analysis
         .names

@@ -1,0 +1,294 @@
+# What the libraries for commands share: WASI, preview 1. Programs can't import this one.
+
+host load! : i32 -> i32 from "murulang"
+host load64! : i32 -> i64 from "murulang"
+host load_byte! : i32 -> i32 from "murulang"
+host store! : (i32, i32) -> () from "murulang"
+host store64! : (i32, i64) -> () from "murulang"
+host bytes! : (i32, i32, i32) -> bytes from "murulang"
+host address! : bytes -> i32 from "murulang"
+host keep! : bytes -> () from "murulang"
+# 64 bytes for calls to write their answers to
+host scratch : i32 from "murulang"
+
+host fd_write! : (i32, i32, i32, i32) -> i32 from "wasi_snapshot_preview1"
+host fd_read! : (i32, i32, i32, i32) -> i32 from "wasi_snapshot_preview1"
+host fd_close! : i32 -> i32 from "wasi_snapshot_preview1"
+host fd_fdstat_get! : (i32, i32) -> i32 from "wasi_snapshot_preview1"
+host fd_readdir! : (i32, i32, i32, i64, i32) -> i32 from "wasi_snapshot_preview1"
+host fd_prestat_get! : (i32, i32) -> i32 from "wasi_snapshot_preview1"
+host fd_prestat_dir_name! : (i32, i32, i32) -> i32 from "wasi_snapshot_preview1"
+host path_open! : (i32, i32, bytes, i32, i64, i64, i32, i32) -> i32 from "wasi_snapshot_preview1"
+host path_filestat_get! : (i32, i32, bytes, i32) -> i32 from "wasi_snapshot_preview1"
+host path_create_directory! : (i32, bytes) -> i32 from "wasi_snapshot_preview1"
+host path_remove_directory! : (i32, bytes) -> i32 from "wasi_snapshot_preview1"
+host path_unlink_file! : (i32, bytes) -> i32 from "wasi_snapshot_preview1"
+host path_rename! : (i32, bytes, i32, bytes) -> i32 from "wasi_snapshot_preview1"
+host args_sizes_get! : (i32, i32) -> i32 from "wasi_snapshot_preview1"
+host args_get! : (i32, i32) -> i32 from "wasi_snapshot_preview1"
+host environ_sizes_get! : (i32, i32) -> i32 from "wasi_snapshot_preview1"
+host environ_get! : (i32, i32) -> i32 from "wasi_snapshot_preview1"
+host clock_time_get! : (i32, i64, i32) -> i32 from "wasi_snapshot_preview1"
+host poll_oneoff! : (i32, i32, i32, i32) -> i32 from "wasi_snapshot_preview1"
+host random_get! : (i32, i32) -> i32 from "wasi_snapshot_preview1"
+host proc_exit! : i32 -> () from "wasi_snapshot_preview1"
+
+# What a number that a call gave back means
+message : i32 -> bytes
+message(code) =
+  match code
+    2 | 76 -> "Permission denied"
+    8 -> "Bad file descriptor"
+    20 -> "File exists"
+    28 -> "Invalid argument"
+    31 -> "Is a directory"
+    44 -> "No such file or directory"
+    51 -> "No space left on device"
+    52 -> "Not supported"
+    54 -> "Not a directory"
+    55 -> "Directory not empty"
+    63 -> "Operation not permitted"
+    64 -> "Broken pipe"
+    _ -> "Input/output error"
+
+done : i32 -> Result(())
+done(0) = Ok(())
+done(code) = Error(message(code))
+
+export write! : (i32, bytes) -> Result(())
+write!(_, "") = Ok(())
+write!(fd, text) =
+  store!(scratch, address!(text))
+  store!(scratch + 4, len(text))
+  code = fd_write!(fd, scratch, 1, scratch + 8)
+  keep!(text)
+  match code
+    0 -> write!(fd, slice(text, load!(scratch + 8), len(text)))
+    _ -> Error(message(code))
+
+# At most `size` bytes. None are left when it gives `""`.
+export read! : (i32, i32) -> Result(bytes)
+read!(fd, size) =
+  block = alloc!(12 + size)
+  store!(scratch, block + 12)
+  store!(scratch + 4, size)
+  match fd_read!(fd, scratch, 1, scratch + 8)
+    0 ->
+      n = load!(scratch + 8)
+      store!(block + 8, n)
+      Ok(bytes!(block, block + 12, n))
+    code ->
+      free!(block)
+      Error(message(code))
+
+export close! : i32 -> ()
+close!(fd) =
+  _ = fd_close!(fd)
+  ()
+
+export terminal! : i32 -> bool
+terminal!(fd) = fd_fdstat_get!(fd, scratch) == 0 and load_byte!(scratch) == 2
+
+export args! : [bytes]
+args! = strings!(args_sizes_get!, args_get!)
+
+export environment! : [bytes]
+environment! = strings!(environ_sizes_get!, environ_get!)
+
+strings! : ((i32, i32) ->! i32, (i32, i32) ->! i32) -> [bytes]
+strings!(sizes!, get!) =
+  if sizes!(scratch, scratch + 4) != 0 then
+    []
+  else
+    count = load!(scratch)
+    size = load!(scratch + 4)
+    list = alloc!(12 + count * 4)
+    block = alloc!(12 + size)
+    store!(block + 8, size)
+    _ = get!(list + 12, block + 12)
+    texts = each_string!(list + 12, count, block, [])
+    free!(list)
+    release!(block)
+    texts
+
+each_string! : (i32, i32, i32, [bytes]) -> [bytes]
+each_string!(_, 0, _, out) = out
+each_string!(at, count, block, out) =
+  start = load!(at)
+  dup!(block)
+  each_string!(at + 4, count - 1, block, out ++ [bytes!(block, start, length!(start, 0))])
+
+length! : (i32, i32) -> i32
+length!(at, n) = if load_byte!(at + n) == 0 then n else length!(at, n + 1)
+
+export env! : bytes -> Option(bytes)
+env!(name) = find_env(environment!, name)
+
+find_env : ([bytes], bytes) -> Option(bytes)
+find_env([], _) = None
+find_env([entry, ..rest], name) =
+  n = len(name)
+  if len(entry) > n and entry[n] == '=' and slice(entry, 0, n) == name then
+    Some(slice(entry, n + 1, len(entry)))
+  else
+    find_env(rest, name)
+
+# WASI has no current folder. `$PWD` says where relative paths start, and every path is opened through a folder that the
+# host opened before the program started. Gives that folder, and the path from there.
+locate! : bytes -> Option((i32, bytes))
+locate!("") = None
+locate!(path) if path[0] == '/' = opened!(3, path, None)
+locate!(path) =
+  inside =
+    match env!("PWD")
+      Some(folder) -> opened!(3, folder ++ "/" ++ path, None)
+      None -> None
+  match inside
+    None -> opened!(3, path, None)
+    found -> found
+
+# The folder with the longest name that the path starts with
+opened! : (i32, bytes, Option((i32, bytes))) -> Option((i32, bytes))
+opened!(fd, path, best) =
+  if fd_prestat_get!(fd, scratch) != 0 then
+    best
+  else
+    size = load!(scratch + 4)
+    block = alloc!(12 + size)
+    store!(block + 8, size)
+    _ = fd_prestat_dir_name!(fd, block + 12, size)
+    match inside(trimmed(bytes!(block, block + 12, size)), path)
+      Some(rest) if shorter(rest, best) -> opened!(fd + 1, path, Some((fd, rest)))
+      _ -> opened!(fd + 1, path, best)
+
+shorter : (bytes, Option((i32, bytes))) -> bool
+shorter(_, None) = true
+shorter(rest, Some((_, other))) = len(rest) < len(other)
+
+# Without a slash at the end
+trimmed : bytes -> bytes
+trimmed(name) =
+  n = len(name)
+  if n > 0 and name[n - 1] == '/' then trimmed(slice(name, 0, n - 1)) else name
+
+inside : (bytes, bytes) -> Option(bytes)
+inside(".", path) = if path[0] == '/' then None else Some(path)
+inside(folder, path) =
+  n = len(folder)
+  if slice(path, 0, n) != folder then None
+  else if len(path) == n then Some(".")
+  else if path[n] == '/' then Some(relative(slice(path, n + 1, len(path))))
+  else None
+
+relative : bytes -> bytes
+relative("") = "."
+relative("/" ++ rest) = relative(rest)
+relative(path) = path
+
+missing : bytes
+missing = "No such file or directory"
+
+# `create` is 0 to open what exists, 1 to make the file if there is none, and 9 to also empty it. With `append`, writes
+# go to the end.
+export open! : (bytes, i32, bool) -> Result(i32)
+open!(path, create, append) =
+  match locate!(path)
+    None -> Error(missing)
+    Some((folder, rest)) ->
+      # To read, move, look at and list; or to write, move, look at and change the size
+      rights = if create == 0 then 0x20402e else 0x600064
+      code = path_open!(folder, 1, rest, create, rights, rights, i32(append), scratch)
+      if code == 0 then Ok(load!(scratch)) else Error(message(code))
+
+# What it is (3 for a folder, 4 for a file), its size, and when it last changed
+export stat! : bytes -> Result((i32, i64, i64))
+stat!(path) =
+  match locate!(path)
+    None -> Error(missing)
+    Some((folder, rest)) ->
+      match path_filestat_get!(folder, 1, rest, scratch)
+        0 -> Ok((load_byte!(scratch + 16), load64!(scratch + 32), load64!(scratch + 48)))
+        code -> Error(message(code))
+
+# The names in an open folder, and what each is
+export entries! : i32 -> Result([(bytes, i32)])
+entries!(fd) = more_entries!(fd, 0, [])
+
+more_entries! : (i32, i64, [(bytes, i32)]) -> Result([(bytes, i32)])
+more_entries!(fd, from, out) =
+  size = 4096
+  block = alloc!(12 + size)
+  store!(block + 8, size)
+  match fd_readdir!(fd, block + 12, size, from, scratch)
+    0 ->
+      used = load!(scratch)
+      (next, all) = parse_entries!(block, block + 12, used, from, out)
+      release!(block)
+      if used < size or next == from then Ok(all) else more_entries!(fd, next, all)
+    code ->
+      release!(block)
+      Error(message(code))
+
+parse_entries! : (i32, i32, i32, i64, [(bytes, i32)]) -> (i64, [(bytes, i32)])
+parse_entries!(block, at, left, next, out) =
+  if left < 24 then
+    (next, out)
+  else
+    n = load!(at + 16)
+    if left < 24 + n then
+      (next, out)
+    else
+      dup!(block)
+      name = bytes!(block, at + 24, n)
+      all = if name == "." or name == ".." then out else out ++ [(name, load_byte!(at + 20))]
+      parse_entries!(block, at + 24 + n, left - 24 - n, load64!(at), all)
+
+change! : (bytes, (i32, bytes) ->! i32) -> Result(())
+change!(path, act!) =
+  match locate!(path)
+    None -> Error(missing)
+    Some((folder, rest)) -> done(act!(folder, rest))
+
+export make_folder! : bytes -> Result(())
+make_folder!(path) = change!(path, path_create_directory!)
+
+export remove_folder! : bytes -> Result(())
+remove_folder!(path) = change!(path, path_remove_directory!)
+
+export remove! : bytes -> Result(())
+remove!(path) = change!(path, path_unlink_file!)
+
+export rename! : (bytes, bytes) -> Result(())
+rename!(from, to) =
+  match (locate!(from), locate!(to))
+    (Some((a, x)), Some((b, y))) -> done(path_rename!(a, x, b, y))
+    _ -> Error(missing)
+
+# Clock 0 is the time of day, 1 only goes forward
+export clock! : i32 -> i64
+clock!(id) = if clock_time_get!(id, 1, scratch) == 0 then load64!(scratch) else 0
+
+export sleep! : i64 -> ()
+sleep!(nanoseconds) =
+  # A question of 48 bytes, and an answer of 32, at a multiple of 8
+  block = alloc!(12 + 88)
+  at = block + 19 & -8
+  store64!(at, 0)
+  store64!(at + 8, 0)
+  store64!(at + 16, 1)
+  store64!(at + 24, nanoseconds)
+  store64!(at + 32, 1)
+  store64!(at + 40, 0)
+  _ = poll_oneoff!(at, at + 48, 1, scratch)
+  free!(block)
+
+export random! : i32 -> bytes
+random!(count) =
+  n = max(0, count)
+  block = alloc!(12 + n)
+  store!(block + 8, n)
+  _ = random_get!(block + 12, n)
+  bytes!(block, block + 12, n)
+
+export exit! : i32 -> ()
+exit!(code) = proc_exit!(code)

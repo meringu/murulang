@@ -1,0 +1,128 @@
+# What every program has without importing it: two types, and the functions that manage memory. The compiler calls those
+# by name.
+#
+# A block starts with 12 bytes: how many times its value is held, its size as a power of two, and how many bytes of
+# items it has. The items follow. Addresses below 192 aren't blocks. From 0, there is a list of free blocks for each size.
+
+# Something, or nothing
+type Option(a) = Some(a) | None
+
+# What came of something that can fail: the value, or what went wrong
+type Result(a) = Ok(a) | Error(bytes)
+
+host load! : i32 -> i32 from "murulang"
+host store! : (i32, i32) -> () from "murulang"
+host load64! : i32 -> i64 from "murulang"
+host load_byte! : i32 -> i32 from "murulang"
+host copy! : (i32, i32, i32) -> () from "murulang"
+host pages! : i32 from "murulang"
+host grow! : i32 -> i32 from "murulang"
+host top! : i32 from "murulang"
+host set_top! : i32 -> () from "murulang"
+host trap! : () from "murulang"
+
+# A block for `size` bytes, its first 12 included
+export alloc! : i32 -> i32
+alloc!(size) =
+  class = max(4, 32 - leading_zeros(size - 1))
+  list = class * 4
+  free = load!(list)
+  p =
+    if free == 0 then
+      take!(class)
+    else
+      store!(list, load!(free))
+      free
+  store!(p, 1)
+  store!(p + 4, class)
+  p
+
+# A block from memory that was never used
+take! : i32 -> i32
+take!(class) =
+  p = top!
+  end = p + (1 << class)
+  # Addresses past 2 GB would be negative.
+  if class > 30 or end < p then trap! else ()
+  more = ((end + 0xffff) >>> 16) - pages!
+  if more > 0 then
+    if grow!(more) < 0 then trap! else ()
+  else ()
+  set_top!(end)
+  p
+
+export free! : i32 -> ()
+free!(p) =
+  list = load!(p + 4) * 4
+  store!(p, load!(list))
+  store!(list, p)
+
+export dup! : i32 -> ()
+dup!(p) = if p >= 192 then store!(p, load!(p) + 1) else ()
+
+export release! : i32 -> ()
+release!(p) if p < 192 = ()
+release!(p) =
+  left = load!(p) - 1
+  if left == 0 then free!(p) else store!(p, left)
+
+# Makes place for `more` bytes after the `len` bytes at `start`: in the same block if nothing else holds it and they are
+# the last ones in it, or else in a new one that has a copy of them. Gives the block, and where the bytes are now.
+export room! : (i32, i32, i32, i32) -> (i32, i32)
+room!(block, start, len, more) =
+  if fits!(block, start + len, more) then
+    (block, start)
+  else
+    # Some extra, so that adding little by little doesn't copy every time
+    new = alloc!(12 + len + more + (len >>> 2))
+    copy!(new + 12, start, len)
+    store!(new + 8, len)
+    (new, new + 12)
+
+fits! : (i32, i32, i32) -> bool
+fits!(block, end, more) if block < 192 = false
+fits!(block, end, more) =
+  load!(block) == 1 and end == block + 12 + load!(block + 8) and end + more <= block + (1 << load!(block + 4))
+
+# The same for items that hold no blocks themselves. The old block is let go, and the new bytes count as used.
+export extend! : (i32, i32, i32, i32) -> (i32, i32)
+extend!(block, start, len, more) =
+  (new, to) = room!(block, start, len, more)
+  if new == block then () else release!(block)
+  store!(new + 8, load!(new + 8) + more)
+  (new, to)
+
+export join! : (i32, i32, i32, i32, i32, i32) -> (i32, i32)
+join!(a, start, len, b, from, more) =
+  if more == 0 then
+    release!(b)
+    (a, start)
+  else if len == 0 then
+    release!(a)
+    (b, from)
+  else
+    (new, to) = extend!(a, start, len, more)
+    copy!(to + len, from, more)
+    release!(b)
+    (new, to)
+
+# Whether two runs of `n` bytes are the same
+export same! : (i32, i32, i32) -> bool
+same!(a, b, n) if n >= 8 =
+  if load64!(a) == load64!(b) then same!(a + 8, b + 8, n - 8) else false
+same!(a, b, 0) = true
+same!(a, b, n) =
+  if load_byte!(a) == load_byte!(b) then same!(a + 1, b + 1, n - 1) else false
+
+# Below 0 if the first bytes come before the second, 0 if they are the same, above 0 otherwise
+export compare! : (i32, i32, i32, i32) -> i32
+compare!(a, n, b, m) if n == 0 or m == 0 = n - m
+compare!(a, n, b, m) =
+  order = load_byte!(a) - load_byte!(b)
+  if order == 0 then compare!(a + 1, n - 1, b + 1, m - 1) else order
+
+# Where a slice starts and how long it is, when it has to stay within `len` items
+export clip : (i32, i32, i32) -> (i32, i32)
+clip(len, from, to) =
+  start = max(0, min(from, len))
+  (start, max(0, min(to, len) - start))

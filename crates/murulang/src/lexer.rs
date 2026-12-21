@@ -13,7 +13,9 @@ pub enum Tok {
         bits: bool,
     },
     Float(f64),
-    Text(String),
+    Text(Vec<u8>),
+    /// `'a'`: the number of one byte.
+    Char(u8),
     Sym(&'static str),
     End,
 }
@@ -29,12 +31,12 @@ pub struct Token {
 }
 
 pub const WORDS: &[&str] =
-    &["and", "else", "export", "false", "if", "import", "match", "not", "or", "then", "true", "type"];
+    &["and", "else", "export", "false", "host", "if", "import", "match", "not", "or", "then", "true", "type"];
 
 /// Longest first, so that `>>>` wins over `>>`.
 pub const SYMBOLS: &[&str] = &[
-    ">>>", "->", "|>", "==", "!=", "<=", ">=", "<<", ">>", "(", ")", ",", ".", ":", "=", "+", "-", "*", "/", "%", "&",
-    "|", "^", "<", ">",
+    ">>>", "->!", "->", "=>", "|>", "==", "!=", "<=", ">=", "<<", ">>", "++", "..", "(", ")", "[", "]", ",", ".", ":",
+    "=", "+", "-", "*", "/", "%", "&", "|", "^", "<", ">",
 ];
 
 pub fn lex(src: &str) -> Result<Vec<Token>, Diag> {
@@ -70,6 +72,10 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Diag> {
             while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
                 i += 1;
             }
+            // A name that does something ends in `!`. `a!=b` is still a comparison.
+            if bytes.get(i) == Some(&b'!') && bytes.get(i + 1) != Some(&b'=') {
+                i += 1;
+            }
             let name = &src[start..i];
             match WORDS.iter().find(|w| **w == name) {
                 Some(w) => Tok::Word(w),
@@ -80,15 +86,17 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Diag> {
             i = end;
             tok
         } else if c == b'"' {
-            i += 1;
-            while i < bytes.len() && bytes[i] != b'"' && bytes[i] != b'\n' {
-                i += 1;
-            }
-            if bytes.get(i) != Some(&b'"') {
-                return Err(Diag::error(Span::new(start, i), "this text has no closing quote"));
-            }
-            i += 1;
-            Tok::Text(src[start + 1..i - 1].to_string())
+            let (value, end) = quoted(src, start, b'"')?;
+            i = end;
+            Tok::Text(value)
+        } else if c == b'\'' {
+            let (value, end) = quoted(src, start, b'\'')?;
+            i = end;
+            let [byte] = value[..] else {
+                return Err(Diag::error(Span::new(start, end), "single quotes hold exactly one byte, as in `'a'`")
+                    .help("text goes in double quotes"));
+            };
+            Tok::Char(byte)
         } else if let Some(s) = SYMBOLS.iter().find(|s| src[i..].starts_with(**s)) {
             i += s.len();
             Tok::Sym(s)
@@ -109,6 +117,42 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Diag> {
     let end = src.len();
     out.push(Token { tok: Tok::End, span: Span::new(end, end), col: 0, first: true });
     Ok(out)
+}
+
+/// Text between quotes, with its escapes replaced, and where it ends.
+fn quoted(src: &str, start: usize, quote: u8) -> Result<(Vec<u8>, usize), Diag> {
+    let bytes = src.as_bytes();
+    let mut out = Vec::new();
+    let mut i = start + 1;
+    loop {
+        match bytes.get(i) {
+            None | Some(b'\n') => return Err(Diag::error(Span::new(start, i), "this text has no closing quote")),
+            Some(&c) if c == quote => return Ok((out, i + 1)),
+            Some(b'\\') => {
+                let hex = src.get(i + 2..i + 4).and_then(|h| u8::from_str_radix(h, 16).ok());
+                match (bytes.get(i + 1), hex) {
+                    (Some(b'n'), _) => out.push(b'\n'),
+                    (Some(b't'), _) => out.push(b'\t'),
+                    (Some(b'r'), _) => out.push(b'\r'),
+                    (Some(b'0'), _) => out.push(0),
+                    (Some(&c @ (b'\\' | b'"' | b'\'')), _) => out.push(c),
+                    (Some(b'x'), Some(v)) => {
+                        out.push(v);
+                        i += 2;
+                    }
+                    _ => {
+                        return Err(Diag::error(Span::new(i, i + 1), "there is no such escape")
+                            .help("use `\\n`, `\\t`, `\\r`, `\\0`, `\\\\`, `\\\"`, `\\'`, or a byte such as `\\x1b`"));
+                    }
+                }
+                i += 2;
+            }
+            Some(&c) => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
 }
 
 fn number(src: &str, start: usize) -> Result<(Tok, usize), Diag> {

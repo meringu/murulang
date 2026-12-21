@@ -1,19 +1,21 @@
+import { examples } from './compiler.js';
 import { Editor } from './editor.js';
 import { decode, encode } from './link.js';
-import { Pool, Screen, Speaker, cores, prepare } from './runner.js';
+import { Pool, Screen, Speaker, cores, flatten, prepare, shown } from './runner.js';
 
 const $ = (id) => document.getElementById(id);
-const examples = fetch('/examples.json').then((r) => r.json());
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
 
 const editor = new Editor($('editor'));
 const pictures = new Pool(cores());
-const values = new Pool(1);
+const programs = new Pool(1);
 const sounds = new Pool(1);
-const screen = new Screen($('picture'), pictures);
+const screen = new Screen($('picture'), pictures, programs);
 const speaker = new Speaker(sounds);
 
 let program;
+/** What it asked for when it started */
+let did = {};
 let turn = 0;
 
 function element(tag, text = '', attributes = {}) {
@@ -25,19 +27,6 @@ function element(tag, text = '', attributes = {}) {
 
 // Results
 
-const number = (v, type) => {
-  if (type === 'bool') return v ? 'true' : 'false';
-  // JavaScript drops the sign of -0.
-  return Object.is(v, -0) ? '-0' : String(v);
-};
-
-/** Flat results from WebAssembly, written as the type they belong to. */
-function show(type, flat) {
-  if (!Array.isArray(type)) return number(flat.shift(), type);
-  return `(${type.map((t) => show(t, flat)).join(', ')})`;
-}
-
-const flatten = (type) => (Array.isArray(type) ? type.flatMap(flatten) : [type]);
 const time = (ms) => (ms < 0.1 ? 'less than 0.1 ms' : `${ms < 10 ? ms.toFixed(1) : Math.round(ms)} ms`);
 
 function stop(message) {
@@ -52,10 +41,15 @@ async function showMain(main) {
   const took = element('small');
   box.append(element('code', 'main'), out, took);
   $('values').append(box);
+  if (!shown(main.result)) {
+    out.remove();
+    took.textContent = `${main.type}. The playground shows numbers, bools, text and tuples of them.`;
+    return;
+  }
   const mine = program;
   try {
-    const r = await values.ask(0, { job: 'call', name: 'main', args: [] });
-    out.textContent = show(main.result, r.value);
+    const r = await programs.ask(0, { job: 'call', name: 'main', args: [], type: main.result });
+    out.textContent = r.text;
     took.textContent = `${main.type}, ${time(r.took)}`;
     if (mine === program) $('announce').textContent = `main is ${out.textContent}`;
   } catch (e) {
@@ -101,8 +95,8 @@ function showCall(f) {
       args.push(type === 'bool' ? Number(text === 'true') : type === 'i64' ? BigInt(text) : Number(text));
     }
     try {
-      const r = await values.ask(0, { job: 'call', name: f.name, args });
-      out.textContent = `${show(f.result, r.value)}  (${time(r.took)})`;
+      const r = await programs.ask(0, { job: 'call', name: f.name, args, type: f.result });
+      out.textContent = `${r.text}  (${time(r.took)})`;
     } catch (error) {
       if (error.message !== 'replaced') out.textContent = error.message;
     }
@@ -119,7 +113,7 @@ let held = 0;
 for (const [type, down] of [['keydown', true], ['keyup', false]]) {
   picture.addEventListener(type, (e) => {
     const bit = KEYS[e.key.length === 1 ? e.key.toLowerCase() : e.key];
-    if (!bit || !program?.purpose.game || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (!bit || did.live !== 'game' || e.ctrlKey || e.metaKey || e.altKey) return;
     e.preventDefault();
     held = down ? held | bit : held & ~bit;
     if (!e.repeat) screen.press(bit, down);
@@ -157,16 +151,52 @@ function showPause() {
 }
 
 function draw(options) {
-  stop('');
-  const { moving, game } = program.purpose;
+  const moving = Boolean(did.live || did.picture?.moving);
   $('rate').textContent = '';
-  const done = screen.show(program, { play: !calm.matches, ...options });
+  screen.show(did, { play: !calm.matches, ...options });
   $('pause').hidden = !moving;
   $('restart').hidden = !moving;
-  $('keys').hidden = !game;
-  $('hint').hidden = !game;
+  $('keys').hidden = did.live !== 'game';
+  $('hint').hidden = did.live !== 'game';
   showPause();
-  return done;
+}
+
+programs.onprint = (parts) => {
+  $('console').hidden = false;
+  $('console').append(...parts.map(([stream, text]) => (stream === 2 ? element('span', text, { class: 'error' }) : text)));
+};
+
+/** Runs `main!`, which prints, draws, or says what to do next. */
+async function start({ keep, play }) {
+  const mine = program;
+  let next;
+  try {
+    next = await programs.ask(0, { job: 'start', module: mine.module, size: 1024 });
+  } catch (e) {
+    if (e.message !== 'replaced' && mine === program) stop(e.message);
+    next = {};
+  }
+  if (mine !== program) return;
+  const paused = keep && !screen.playing && (did.live || did.picture?.moving) && $('stopped').hidden;
+  did = next;
+  const drawn = Boolean(did.picture || did.live || did.image);
+  $('stage').hidden = !drawn;
+  if (did.picture) pictures.load(mine.module);
+  if (drawn) draw({ keep, play, ...(paused && { play: false }) });
+  else screen.pause();
+
+  const heard = did.sound !== undefined;
+  $('sound').hidden = !heard;
+  if (heard) {
+    sounds.load(mine.module);
+    speaker.index = did.sound;
+  }
+  if ((!keep || !heard) && speaker.playing) {
+    speaker.stop();
+    $('listen').textContent = 'Play sound';
+  }
+  if (did.code) $('values').append(element('p', `The program ended with status ${did.code}.`));
+  if (!$('console').hidden) $('announce').textContent = $('console').textContent.slice(0, 200);
 }
 
 screen.onrate = (rate, size) => {
@@ -203,34 +233,33 @@ async function run({ fresh = false } = {}) {
     $('announce').textContent = `Line ${next.diagnostics[0].line}: ${next.diagnostics[0].message}`;
     return;
   }
-  const before = program;
   program = next;
   $('status').textContent = `${next.wasm.length} bytes of WebAssembly, compiled in ${next.took.toFixed(1)} ms`;
   $('announce').textContent = '';
   $('wat-text').textContent = next.wat;
-  const { purpose } = next;
+  $('console').hidden = true;
+  $('console').replaceChildren();
+  $('values').replaceChildren();
+  stop('');
 
-  values.load(next.module);
-  $('values').replaceChildren(...purpose.advice.map((a) => element('p', a)));
-  if (purpose.main) showMain(purpose.main);
-  purpose.calls.forEach(showCall);
-
-  $('sound').hidden = !purpose.sound;
-  if (purpose.sound) sounds.load(next.module);
-  if ((fresh || !purpose.sound) && speaker.playing) {
+  if (next.missing) {
+    const [host, name] = next.missing;
+    $('values').append(element('p', `This program needs “${name}” from “${host}”, which the playground doesn’t have.`));
+  }
+  programs.load(next.module);
+  if (next.command && !next.missing) {
+    start({ keep: !fresh });
+  } else {
+    did = {};
+    screen.pause();
     speaker.stop();
     $('listen').textContent = 'Play sound';
+    $('sound').hidden = true;
+    $('stage').hidden = true;
+    if (next.main) showMain(next.main);
+    else if (!next.calls.length) $('values').append(element('p', 'This file has functions for other programs to import. Add a main or a main! to see something here.'));
   }
-
-  $('stage').hidden = !purpose.picture;
-  if (purpose.picture) {
-    pictures.load(next.module);
-    const paused = !fresh && before?.purpose.moving && !screen.playing && $('stopped').hidden;
-    draw({ keep: !fresh, ...(paused && { play: false }) });
-  } else {
-    screen.pause();
-    stop('');
-  }
+  next.calls.forEach(showCall);
 }
 
 $('pause').addEventListener('click', () => {
@@ -242,7 +271,10 @@ $('pause').addEventListener('click', () => {
   }
   showPause();
 });
-$('restart').addEventListener('click', () => draw({ play: true }));
+$('restart').addEventListener('click', () => {
+  stop('');
+  start({ keep: false, play: true });
+});
 
 $('listen').addEventListener('click', async () => {
   if (speaker.playing) {

@@ -1,0 +1,53 @@
+# Drawing in the playground.
+#
+# Positions go from 0 at the left to 1 at the right, and from 0 at the top to 1 at the bottom.
+# Colours are (red, green, blue), each from 0 to 1.
+import "color.muru"
+
+type Color = (f64, f64, f64)
+
+# What the playground offers. It calls a picture's function for every point, on several processors at once.
+host still! : ((f64, f64) -> i32) -> () from "canvas"
+host moving! : ((f64, f64, f64, f64, f64) -> i32) -> () from "canvas"
+host frames! : (f64 ->! ()) -> () from "canvas"
+host fill! : i32 -> () from "canvas"
+host rect! : (f64, f64, f64, f64, i32) -> () from "canvas"
+host circle! : (f64, f64, f64, i32) -> () from "canvas"
+host line! : (f64, f64, f64, f64, f64, i32) -> () from "canvas"
+host text! : (f64, f64, f64, bytes, i32) -> () from "canvas"
+
+# A picture, from a function that gives the colour of each point
+export picture! : ((f64, f64) -> Color) -> ()
+picture!(colour) = still!((x, y) => color.pack(colour(x, y)))
+
+# The same, with the time in seconds as a third argument
+export animate! : ((f64, f64, f64) -> Color) -> ()
+animate!(colour) = moving!((x, y, time, _, _) => color.pack(colour(x, y, time)))
+
+# The same, with the position of the pointer as two more arguments
+export follow! : ((f64, f64, f64, f64, f64) -> Color) -> ()
+follow!(colour) = moving!((x, y, time, px, py) => color.pack(colour(x, y, time, px, py)))
+
+# Calls a function for every frame, with the time in seconds. It draws with the functions below.
+export film! : (f64 ->! ()) -> ()
+film!(draw!) = frames!(draw!)
+
+# Covers everything with one colour
+export clear! : Color -> ()
+clear!(colour) = fill!(color.pack(colour))
+
+# A filled rectangle, from its left and top edges
+export box! : (f64, f64, f64, f64, Color) -> ()
+box!(left, top, width, height, colour) = rect!(left, top, width, height, color.pack(colour))
+
+# A filled circle around a point
+export disc! : (f64, f64, f64, Color) -> ()
+disc!(x, y, radius, colour) = circle!(x, y, radius, color.pack(colour))
+
+# A straight line between two points
+export stroke! : ((f64, f64), (f64, f64), f64, Color) -> ()
+stroke!((x1, y1), (x2, y2), width, colour) = line!(x1, y1, x2, y2, width, color.pack(colour))
+
+# Text whose middle is at a point. Its size is the height of a line.
+export write! : (f64, f64, f64, bytes, Color) -> ()
+write!(x, y, size, words, colour) = text!(x, y, size, words, color.pack(colour))

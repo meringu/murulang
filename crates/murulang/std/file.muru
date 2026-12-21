@@ -1,0 +1,131 @@
+# Files and folders. A path without `/` at its start is looked for from the current folder.
+
+import std/io
+import std/wasi
+
+type Kind = File | Folder | Other
+
+# The whole file
+export read! : bytes -> Result(bytes)
+read!(path) = with!(open!(path), stream => io.read_all!(stream))
+
+# Makes the file, or replaces what is in it
+export write! : (bytes, bytes) -> Result(())
+write!(path, text) = with!(create!(path), stream => io.write!(stream, text))
+
+# Adds to the end of the file, or makes it
+export append! : (bytes, bytes) -> Result(())
+append!(path, text) = with!(open_end!(path), stream => io.write!(stream, text))
+
+with! : (Result(io.Stream), io.Stream ->! Result(a)) -> Result(a)
+with!(Error(why), _) = Error(why)
+with!(Ok(stream), use!) =
+  result = use!(stream)
+  io.close!(stream)
+  result
+
+stream_of : Result(i32) -> Result(io.Stream)
+stream_of(Ok(fd)) = Ok(io.Stream(fd))
+stream_of(Error(why)) = Error(why)
+
+# Opens a file, to read it piece by piece with `io.read!`
+export open! : bytes -> Result(io.Stream)
+open!(path) =
+  match stat!(path)
+    Ok((Folder, _)) -> Error("Is a directory")
+    _ -> stream_of(wasi.open!(path, 0, false))
+
+# Makes or empties a file, to write it piece by piece with `io.write!`
+export create! : bytes -> Result(io.Stream)
+create!(path) = stream_of(wasi.open!(path, 9, false))
+
+# Opens or makes a file, to write at its end with `io.write!`
+export open_end! : bytes -> Result(io.Stream)
+open_end!(path) = stream_of(wasi.open!(path, 1, true))
+
+kind : i32 -> Kind
+kind(3) = Folder
+kind(4) = File
+kind(_) = Other
+
+# What is at a path, and its size in bytes
+export stat! : bytes -> Result((Kind, i64))
+stat!(path) =
+  match wasi.stat!(path)
+    Ok((what, size, _)) -> Ok((kind(what), size))
+    Error(why) -> Error(why)
+
+# Whether there is a file or folder with this name
+export exists! : bytes -> bool
+exists!(path) =
+  match wasi.stat!(path)
+    Ok(_) -> true
+    Error(_) -> false
+
+# Whether there is a folder with this name
+export is_folder! : bytes -> bool
+is_folder!(path) =
+  match stat!(path)
+    Ok((Folder, _)) -> true
+    _ -> false
+
+# The names in a folder and what each is, in no particular order
+export list! : bytes -> Result([(bytes, Kind)])
+list!(path) =
+  match wasi.open!(path, 0, false)
+    Error(why) -> Error(why)
+    Ok(fd) ->
+      found = wasi.entries!(fd)
+      wasi.close!(fd)
+      match found
+        Ok(entries) -> Ok(kinds(entries, []))
+        Error(why) -> Error(why)
+
+kinds : ([(bytes, i32)], [(bytes, Kind)]) -> [(bytes, Kind)]
+kinds([], out) = out
+kinds([(name, what), ..rest], out) = kinds(rest, out ++ [(name, kind(what))])
+
+# Makes a folder inside one that exists
+export make_folder! : bytes -> Result(())
+make_folder!(path) = wasi.make_folder!(path)
+
+# Removes a file
+export remove! : bytes -> Result(())
+remove!(path) = wasi.remove!(path)
+
+# Removes an empty folder
+export remove_folder! : bytes -> Result(())
+remove_folder!(path) = wasi.remove_folder!(path)
+
+# Gives a file or folder another path
+export rename! : (bytes, bytes) -> Result(())
+rename!(from, to) = wasi.rename!(from, to)
+
+# A path to `name` inside a folder
+export inside : (bytes, bytes) -> bytes
+inside(folder, name) if folder == "" = name
+inside(folder, name) = if folder[len(folder) - 1] == '/' then folder ++ name else folder ++ "/" ++ name
+
+# The last part of a path
+export name : bytes -> bytes
+name(path) =
+  whole = without_slashes(path)
+  slice(whole, last_slash(whole, len(whole)) + 1, len(whole))
+
+# The path without its last part
+export folder : bytes -> bytes
+folder(path) =
+  whole = without_slashes(path)
+  match last_slash(whole, len(whole))
+    -1 -> "."
+    0 -> "/"
+    n -> without_slashes(slice(whole, 0, n))
+
+without_slashes : bytes -> bytes
+without_slashes(path) =
+  n = len(path)
+  if n > 1 and path[n - 1] == '/' then without_slashes(slice(path, 0, n - 1)) else path
+
+last_slash : (bytes, i32) -> i32
+last_slash(_, 0) = -1
+last_slash(path, n) = if path[n - 1] == '/' then n - 1 else last_slash(path, n - 1)

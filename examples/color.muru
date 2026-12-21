@@ -7,10 +7,12 @@ export pack : Color -> i32
 pack((r, g, b)) = byte(r) << 16 | byte(g) << 8 | byte(b)
 byte(x) = i32(max(0, min(1, x)) * 255 + 0.5)
 
+# The colour of a number 0xRRGGBB
 export unpack : i32 -> Color
 unpack(c) = (part(c >> 16), part(c >> 8), part(c))
 part(c) = f64(c & 255) / 255
 
+# From black at 0 to white at 1
 export grey : f64 -> Color
 grey(x) = (x, x, x)
 
@@ -26,5 +28,6 @@ export rainbow : f64 -> Color
 rainbow(hue) = (ramp(hue), ramp(hue + 0.6666666666666666), ramp(hue + 0.3333333333333333))
 ramp(h) = max(0, min(1, abs((h - floor(h)) * 6 - 3) - 1))
 
+# From the first colour at 0 to the second at 1
 export mix : (Color, Color, f64) -> Color
 mix((a, b, c), (x, y, z), t) = (a + (x - a) * t, b + (y - b) * t, c + (z - c) * t)

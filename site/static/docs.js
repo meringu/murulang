@@ -1,31 +1,36 @@
 // Draws the programs in the documentation and the gallery, while they can be seen.
 
+import { examples } from './compiler.js';
 import { Pool, Screen, prepare } from './runner.js';
 
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
 
 const live = new IntersectionObserver((entries) => {
   for (const { target, isIntersecting } of entries) {
-    const { screen, program } = target;
-    if (isIntersecting) screen.show(program, { size: 320, keep: true, play: !calm.matches });
+    const { screen, did } = target;
+    if (isIntersecting) screen.show(did, { size: 320, keep: true, play: !calm.matches });
     else screen.pause();
   }
 });
 
 for (const canvas of document.querySelectorAll('canvas[data-live]')) {
   const source = canvas.closest('figure').querySelector('code').textContent;
-  prepare(source).then((program) => {
-    if (!program.purpose?.picture) return;
+  prepare(source).then(async ({ module, command }) => {
+    if (!command) return;
     const pool = new Pool(2);
-    pool.load(program.module);
-    Object.assign(canvas, { program, screen: new Screen(canvas, pool) });
+    pool.load(module);
+    const did = await pool.ask(0, { job: 'start', module, size: 640 });
+    const screen = new Screen(canvas, pool, pool);
+    // A drawing is finished. Pictures and films start when they can be seen.
+    if (did.image) return screen.show(did);
+    Object.assign(canvas, { did, screen });
     live.observe(canvas);
   });
 }
 
 const stills = [...document.querySelectorAll('canvas[data-example]')];
 if (stills.length) {
-  const examples = await (await fetch('/examples.json')).json();
+  const all = await examples;
   // One after the other, so that the page stays quick.
   let queue = Promise.resolve();
   const pool = new Pool(2);
@@ -34,10 +39,11 @@ if (stills.length) {
       if (!isIntersecting) continue;
       seen.unobserve(target);
       queue = queue.then(async () => {
-        const program = await prepare(examples[target.dataset.example]);
-        if (!program.purpose?.picture) return;
-        pool.load(program.module);
-        await new Screen(target, pool).show(program, { play: false, size: 240 });
+        const { module, command } = await prepare(all[target.dataset.example]);
+        if (!command) return;
+        pool.load(module);
+        const did = await pool.ask(0, { job: 'start', module, size: 480 });
+        await new Screen(target, pool, pool).show(did, { play: false, size: 240 });
       });
     }
   }, { rootMargin: '200px' });

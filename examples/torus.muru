@@ -1,11 +1,13 @@
 # The distance to a torus is the distance to a circle, less its thickness.
-import math from "math.wasm"
-import vec from "vec.wasm"
+import "canvas.muru"
+import std/math
+import "vec.muru"
 
 type Vec = (f64, f64, f64)
 
-export pixel : (f64, f64, f64) -> Vec
-pixel(x, y, t) =
+main! = canvas.animate!(spinning)
+
+spinning(x, y, t) =
   eye = turn((0, 0, -4), t)
   ray = turn(vec.normalize((x - 0.5, 0.5 - y, 1.1)), t)
   look(eye, ray, 0, 0)

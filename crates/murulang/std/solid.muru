@@ -1,0 +1,74 @@
+# Solid shapes. Each one gives the distance from a point to its surface: negative inside, positive outside.
+# Shapes are centred on (0, 0, 0), and z points up.
+
+type Vec = (f64, f64, f64)
+
+export sphere : (Vec, f64) -> f64
+sphere((x, y, z), radius) = sqrt(x * x + y * y + z * z) - radius
+
+# The size is the full width, depth and height.
+export box : (Vec, Vec) -> f64
+box((x, y, z), (width, depth, height)) = corner(abs(x) - width / 2, abs(y) - depth / 2, abs(z) - height / 2)
+
+corner(a, b, c) =
+  (i, j, k) = (max(a, 0), max(b, 0), max(c, 0))
+  sqrt(i * i + j * j + k * k) + min(max(a, max(b, c)), 0)
+
+# A box whose edges are rounded, without making it larger.
+export rounded_box : (Vec, Vec, f64) -> f64
+rounded_box(p, (width, depth, height), radius) =
+  box(p, (width - 2 * radius, depth - 2 * radius, height - 2 * radius)) - radius
+
+# Stands upright.
+export cylinder : (Vec, f64, f64) -> f64
+cylinder((x, y, z), radius, height) =
+  side = sqrt(x * x + y * y) - radius
+  end = abs(z) - height / 2
+  (i, j) = (max(side, 0), max(end, 0))
+  sqrt(i * i + j * j) + min(max(side, end), 0)
+
+# A ring that lies flat. `thickness` is the radius of the tube.
+export torus : (Vec, f64, f64) -> f64
+torus((x, y, z), radius, thickness) =
+  from_circle = sqrt(x * x + y * y) - radius
+  sqrt(from_circle * from_circle + z * z) - thickness
+
+# Use it on the point: `sphere(move(p, (10, 0, 0)), 5)` is a sphere at (10, 0, 0).
+export move : (Vec, Vec) -> Vec
+move((x, y, z), (a, b, c)) = (x - a, y - b, z - c)
+
+# Lays something upright along x.
+export along_x : Vec -> Vec
+along_x((x, y, z)) = (y, z, x)
+
+# Lays something upright along y.
+export along_y : Vec -> Vec
+along_y((x, y, z)) = (z, x, y)
+
+# Makes the other half the mirror image of the half where x is positive.
+export mirror_x : Vec -> Vec
+mirror_x((x, y, z)) = (abs(x), y, z)
+
+export mirror_y : Vec -> Vec
+mirror_y((x, y, z)) = (x, abs(y), z)
+
+export join : (f64, f64) -> f64
+join(a, b) = min(a, b)
+
+# The first shape without the second.
+export cut : (f64, f64) -> f64
+cut(a, b) = max(a, -b)
+
+# Where both shapes are.
+export overlap : (f64, f64) -> f64
+overlap(a, b) = max(a, b)
+
+# Joins two shapes with a smooth curve between them.
+export blend : (f64, f64, f64) -> f64
+blend(a, b, size) =
+  near = max(size - abs(a - b), 0)
+  min(a, b) - near * near / (4 * size)
+
+# A wall of this thickness, inside the shape's surface.
+export hollow : (f64, f64) -> f64
+hollow(shape, wall) = max(shape, -(shape + wall))

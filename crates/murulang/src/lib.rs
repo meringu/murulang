@@ -12,6 +12,7 @@ pub mod lexer;
 mod link;
 mod opt;
 pub mod parser;
+pub mod shape;
 pub mod std_modules;
 pub mod types;
 pub mod wasm;
@@ -50,6 +51,19 @@ pub fn compile_with(
     }
     let checked = check::check(&program, &types)?;
 
+    let mut funcs = lower(&checked, &modules, &types);
+    if optimise {
+        opt::optimise(&mut funcs);
+    }
+    let exports: Vec<(String, FnTy)> =
+        checked.fns.iter().filter(|f| f.exported).map(|f| (f.name.clone(), f.ty.clone())).collect();
+    let interface = exports.iter().map(|(n, t)| format!("{n} : {t}\n")).collect();
+    let module = codegen::generate(&funcs, interface);
+    Ok(Output { wasm: module.encode(), wat: module.wat(), exports, warnings: checked.warnings })
+}
+
+/// The program's functions as expressions, in the checker's order, then the imported ones they use.
+fn lower(checked: &check::Checked, modules: &[wasm::Module], types: &[ModuleTypes]) -> Vec<ir::Func> {
     // This file's functions come first, then the imported ones they use.
     let mut wanted = Vec::new();
     for f in &checked.fns {
@@ -78,14 +92,7 @@ pub fn compile_with(
     }
     let mut funcs: Vec<ir::Func> = checked.fns.iter().map(|f| ir::lower(f, &ids)).collect();
     funcs.extend(linked.drain(checked.fns.len()..));
-    if optimise {
-        opt::optimise(&mut funcs);
-    }
-    let exports: Vec<(String, FnTy)> =
-        checked.fns.iter().filter(|f| f.exported).map(|f| (f.name.clone(), f.ty.clone())).collect();
-    let interface = exports.iter().map(|(n, t)| format!("{n} : {t}\n")).collect();
-    let module = codegen::generate(&funcs, interface);
-    Ok(Output { wasm: module.encode(), wat: module.wat(), exports, warnings: checked.warnings })
+    funcs
 }
 
 /// Reads the modules a program imports. Those that fail are left out.

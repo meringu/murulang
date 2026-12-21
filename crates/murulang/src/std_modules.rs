@@ -4,6 +4,7 @@ pub const ALL: &[(&str, &str)] = &[
     ("color", include_str!("../std/color.muru")),
     ("math", include_str!("../std/math.muru")),
     ("noise", include_str!("../std/noise.muru")),
+    ("solid", include_str!("../std/solid.muru")),
     ("vec", include_str!("../std/vec.muru")),
 ];
 

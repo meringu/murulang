@@ -193,7 +193,7 @@ import math from "math.wasm"
 main = math.pow(2, 10)
 ```
 
-Four [libraries](/libraries.html) come with the language: `math`, `vec`, `color` and `noise`. They are WebAssembly
+Five [libraries](/libraries.html) come with the language: `math`, `vec`, `color`, `noise` and `solid`. They are WebAssembly
 modules written in Murulang, and you can make your own the same way. The compiler reads the types of the functions from
 the module, so a wrong argument is an error in your program before it ever runs.
 

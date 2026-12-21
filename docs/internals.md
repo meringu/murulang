@@ -105,6 +105,19 @@ into a compiled library can be inlined and simplified.
 This is closer to a static library than to a `.dll` or `.so` file. The price is that two modules that use the same library
 each have a copy. For functions this small the copy is usually smaller than the code that would connect them.
 
+## Shapes
+
+[Muru3D](https://muru3d.henare.dev) is a 3D editor whose models are Murulang functions: `shape` gives the distance from a
+point to the surface. For it, the compiler makes every number in the source an input, and flattens the function into one
+list of operations. That list can be run in several ways:
+
+- on a point, or 32 points at once;
+- backwards from the result, which gives how fast it changes with every number;
+- on a whole region, which gives the range of values there, and a shorter list for that region;
+- as GLSL, on a graphics card.
+
+This works because a function has no effects, and because both sides of an `if` can be worked out without harm.
+
 ## Is it fast?
 
 Two small benchmarks, run in Node 26 on the same computer. Less is better.

@@ -14,6 +14,7 @@ mod opt;
 pub mod parser;
 pub mod shape;
 pub mod std_modules;
+pub mod tape;
 pub mod types;
 pub mod wasm;
 

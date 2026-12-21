@@ -1,0 +1,726 @@
+//! A function as one flat list of operations, with every call copied in and both sides of every `if` worked out. That
+//! form can be run on points, on whole regions and backwards, and written as GLSL.
+
+use crate::ir::{Body, Const, E, Func};
+use crate::wasm::{Code, Instr, Module, ValTy, op};
+use std::collections::HashMap;
+use std::fmt::Write;
+
+/// Distances that come from outside the program, such as those to an imported mesh.
+pub trait Outside {
+    /// The distance from a point, and the direction in which it grows. It never grows faster than the point moves.
+    fn distance(&self, index: usize, p: [f64; 3]) -> (f64, [f64; 3]);
+}
+
+/// For programs that import nothing from outside.
+pub struct Nothing;
+
+impl Outside for Nothing {
+    fn distance(&self, _: usize, _: [f64; 3]) -> (f64, [f64; 3]) {
+        (f64::INFINITY, [0.0; 3])
+    }
+}
+
+type Reg = u32;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Op {
+    Input(u32),
+    /// The bits of an `f64`.
+    Real(u64),
+    Int(i64),
+    One(u16, Reg),
+    Two(u16, Reg, Reg),
+    /// The second if the first isn't 0, otherwise the third.
+    Choose(Reg, Reg, Reg),
+    Outside(u32, [Reg; 3]),
+}
+
+#[derive(Debug, Clone)]
+pub struct Tape {
+    ops: Vec<Op>,
+    inputs: usize,
+}
+
+const TOO_LARGE: usize = 60_000;
+/// Marks the module that stands for something outside. No loop in a Murulang module looks like this.
+const OUTSIDE: i64 = 0x6d75_7275_0000_0000;
+
+/// A module with `shape : ((f64, f64, f64)) -> f64`, which a tape recognises as `Outside` number `index`.
+pub fn outside_module(index: u32) -> Vec<u8> {
+    let code = Code {
+        name: "shape".into(),
+        params: vec![ValTy::F64; 3],
+        results: vec![ValTy::F64],
+        locals: vec![],
+        body: vec![
+            Instr::Loop(vec![ValTy::F64]),
+            Instr::Const(Const::I64(OUTSIDE | index as i64)),
+            Instr::Drop,
+            Instr::Const(Const::F64(0)),
+            Instr::End,
+        ],
+        export: Some("shape".into()),
+    };
+    Module { funcs: vec![code], interface: "shape : ((f64, f64, f64)) -> f64\n".into() }.encode()
+}
+
+struct Build<'a> {
+    funcs: &'a [Func],
+    ops: Vec<Op>,
+    seen: HashMap<Op, Reg>,
+    stack: Vec<usize>,
+}
+
+impl Build<'_> {
+    fn push(&mut self, op: Op) -> Result<Reg, String> {
+        if let Some(r) = self.seen.get(&op) {
+            return Ok(*r);
+        }
+        if self.ops.len() == TOO_LARGE {
+            return Err("this model is too large".into());
+        }
+        self.ops.push(op);
+        self.seen.insert(op, self.ops.len() as Reg - 1);
+        Ok(self.ops.len() as Reg - 1)
+    }
+
+    fn call(&mut self, id: usize, args: Vec<Reg>) -> Result<Vec<Reg>, String> {
+        let f = &self.funcs[id];
+        if self.stack.contains(&id) {
+            return Err(format!("a model can't use recursion yet, and `{}` does", f.name));
+        }
+        let e = match &f.body {
+            Body::Ir(e) => e,
+            Body::Raw(code) => {
+                let mark = code.iter().find_map(|i| match i {
+                    Instr::Const(Const::I64(n)) if n & !0xffff_ffff == OUTSIDE => Some(*n as u32),
+                    _ => None,
+                });
+                let index = mark.ok_or_else(|| format!("a model can't use `{}` yet, because it has a loop", f.name))?;
+                return Ok(vec![self.push(Op::Outside(index, [args[0], args[1], args[2]]))?]);
+            }
+        };
+        let mut locals = args;
+        locals.resize(f.locals.len(), 0);
+        self.stack.push(id);
+        let out = self.expr(e, &mut locals);
+        self.stack.pop();
+        out
+    }
+
+    fn one(&mut self, e: &E, locals: &mut Vec<Reg>) -> Result<Reg, String> {
+        Ok(self.expr(e, locals)?[0])
+    }
+
+    fn many(&mut self, items: &[E], locals: &mut Vec<Reg>) -> Result<Vec<Reg>, String> {
+        let mut out = Vec::new();
+        for i in items {
+            out.extend(self.expr(i, locals)?);
+        }
+        Ok(out)
+    }
+
+    fn expr(&mut self, e: &E, locals: &mut Vec<Reg>) -> Result<Vec<Reg>, String> {
+        let op = match e {
+            E::Const(Const::I32(n)) => Op::Int(*n as i64),
+            E::Const(Const::I64(n)) => Op::Int(*n),
+            E::Const(Const::F32(b)) => Op::Real((f32::from_bits(*b) as f64).to_bits()),
+            E::Const(Const::F64(b)) => Op::Real(*b),
+            E::Local(l) => return Ok(vec![locals[*l]]),
+            E::Op1(o, a) => Op::One(*o, self.one(a, locals)?),
+            E::Op2(o, a, b) => {
+                let a = self.one(a, locals)?;
+                Op::Two(*o, a, self.one(b, locals)?)
+            }
+            E::Let(names, value, body) => {
+                let value = self.expr(value, locals)?;
+                names.iter().zip(value).for_each(|(l, v)| locals[*l] = v);
+                return self.expr(body, locals);
+            }
+            E::Multi(items) => return self.many(items, locals),
+            E::Call(id, args) => {
+                let args = self.many(args, locals)?;
+                return self.call(*id, args);
+            }
+            E::If(c, a, b) => {
+                let c = self.one(c, locals)?;
+                let a = self.expr(a, locals)?;
+                let b = self.expr(b, locals)?;
+                return a
+                    .into_iter()
+                    .zip(b)
+                    .map(|(a, b)| if a == b { Ok(a) } else { self.push(Op::Choose(c, a, b)) })
+                    .collect();
+            }
+        };
+        Ok(vec![self.push(op)?])
+    }
+}
+
+fn each_input(op: &mut Op, mut f: impl FnMut(&mut Reg)) {
+    match op {
+        Op::Input(_) | Op::Real(_) | Op::Int(_) => {}
+        Op::One(_, a) => f(a),
+        Op::Two(_, a, b) => [a, b].into_iter().for_each(f),
+        Op::Choose(a, b, c) => [a, b, c].into_iter().for_each(f),
+        Op::Outside(_, p) => p.iter_mut().for_each(f),
+    }
+}
+
+/// A range of values. Everything a register can be in a region is in its range.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Range {
+    pub low: f64,
+    pub high: f64,
+}
+
+impl Range {
+    pub fn new(low: f64, high: f64) -> Self {
+        // Not a number means that anything is possible.
+        if low <= high { Range { low, high } } else { Range::ANY }
+    }
+    const ANY: Range = Range { low: f64::NEG_INFINITY, high: f64::INFINITY };
+
+    fn at(v: f64) -> Self {
+        Range::new(v, v)
+    }
+    fn of(corners: &[f64]) -> Self {
+        if corners.iter().any(|c| c.is_nan()) {
+            return Range::ANY;
+        }
+        Range::new(
+            corners.iter().copied().fold(f64::INFINITY, f64::min),
+            corners.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+        )
+    }
+    fn single(self) -> bool {
+        self.low == self.high
+    }
+    fn has(self, v: f64) -> bool {
+        self.low <= v && v <= self.high
+    }
+    fn hull(self, o: Range) -> Range {
+        Range { low: self.low.min(o.low), high: self.high.max(o.high) }
+    }
+}
+
+/// How many points `distances` does at once.
+pub const LANES: usize = 32;
+
+/// Room for the workings, to use again.
+#[derive(Default)]
+pub struct Scratch {
+    lanes: Vec<[f64; LANES]>,
+}
+
+impl Tape {
+    /// The function `id`, which has one real result.
+    pub(crate) fn new(funcs: &[Func], id: usize) -> Result<Tape, String> {
+        let inputs = funcs[id].params;
+        let mut b = Build { funcs, ops: vec![], seen: HashMap::new(), stack: vec![] };
+        for i in 0..inputs {
+            b.push(Op::Input(i as u32))?;
+        }
+        let args = (0..inputs as Reg).collect();
+        let out = b.call(id, args)?[0];
+        let mut ops = b.ops;
+        ops.truncate(out as usize + 1);
+        if (out as usize) < inputs {
+            // The result is an input. An operation of its own keeps "the last one is the result" true.
+            ops = (0..inputs as u32).map(Op::Input).collect();
+            ops.push(Op::Two(op::sub(ValTy::F64), out, inputs as Reg + 1));
+            let at = ops.len() - 1;
+            ops.insert(at, Op::Real(0));
+            if let Some(Op::Two(_, _, z)) = ops.last_mut() {
+                *z = at as Reg;
+            }
+        }
+        Ok(Tape { ops, inputs }.without_unused())
+    }
+
+    /// Drops operations that the result doesn't need.
+    fn without_unused(mut self) -> Tape {
+        let mut used = vec![false; self.ops.len()];
+        *used.last_mut().unwrap() = true;
+        for i in (0..self.ops.len()).rev() {
+            if used[i] {
+                each_input(&mut self.ops[i], |r| used[*r as usize] = true);
+            }
+        }
+        let mut place = vec![0; self.ops.len()];
+        let mut out = Vec::new();
+        for (i, op) in self.ops.iter().enumerate() {
+            if used[i] {
+                let mut op = *op;
+                each_input(&mut op, |r| *r = place[*r as usize]);
+                place[i] = out.len() as Reg;
+                out.push(op);
+            }
+        }
+        Tape { ops: out, inputs: self.inputs }
+    }
+
+    pub fn len(&self) -> usize {
+        self.ops.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.ops.is_empty()
+    }
+
+    /// The numbers of the outside distances it uses.
+    pub fn outsides(&self) -> Vec<u32> {
+        let mut found: Vec<u32> =
+            self.ops.iter().filter_map(|o| if let Op::Outside(i, _) = o { Some(*i) } else { None }).collect();
+        found.sort();
+        found.dedup();
+        found
+    }
+
+    fn run(&self, inputs: &[f64], outside: &dyn Outside) -> Vec<f64> {
+        let mut v: Vec<f64> = Vec::with_capacity(self.ops.len());
+        for op in &self.ops {
+            let x = match *op {
+                Op::Input(i) => inputs[i as usize],
+                Op::Real(b) => f64::from_bits(b),
+                Op::Int(n) => n as f64,
+                Op::One(o, a) => apply(o, v[a as usize], 0.0),
+                Op::Two(o, a, b) => apply(o, v[a as usize], v[b as usize]),
+                Op::Choose(c, a, b) => v[if v[c as usize] != 0.0 { a } else { b } as usize],
+                Op::Outside(i, p) => outside.distance(i as usize, p.map(|r| v[r as usize])).0,
+            };
+            v.push(x);
+        }
+        v
+    }
+
+    pub fn value(&self, inputs: &[f64], outside: &dyn Outside) -> f64 {
+        *self.run(inputs, outside).last().unwrap()
+    }
+
+    /// The value, and how fast it changes with each input. Works backwards from the result, so it costs little more than
+    /// the value however many inputs there are.
+    pub fn slopes(&self, inputs: &[f64], outside: &dyn Outside) -> (f64, Vec<f64>) {
+        let v = self.run(inputs, outside);
+        let mut rate = vec![0.0; v.len()];
+        let mut out = vec![0.0; self.inputs];
+        *rate.last_mut().unwrap() = 1.0;
+        for (i, op) in self.ops.iter().enumerate().rev() {
+            let r = rate[i];
+            if r == 0.0 {
+                continue;
+            }
+            // The rate is infinite at the root of 0. Any finite answer is as good there.
+            let mut add = |to: Reg, by: f64| {
+                if by.is_finite() {
+                    rate[to as usize] += r * by;
+                }
+            };
+            match *op {
+                Op::Input(n) => out[n as usize] += r,
+                Op::Real(_) | Op::Int(_) => {}
+                Op::One(o, a) => add(a, rates(o, v[a as usize], 0.0).0),
+                Op::Two(o, a, b) => {
+                    let (x, y) = rates(o, v[a as usize], v[b as usize]);
+                    add(a, x);
+                    add(b, y);
+                }
+                Op::Choose(c, a, b) => add(if v[c as usize] != 0.0 { a } else { b }, 1.0),
+                Op::Outside(n, p) => {
+                    let (_, d) = outside.distance(n as usize, p.map(|r| v[r as usize]));
+                    p.iter().zip(d).for_each(|(p, d)| add(*p, d));
+                }
+            }
+        }
+        (*v.last().unwrap(), out)
+    }
+
+    /// The distances from up to `LANES` points, with the same knobs.
+    pub fn distances(
+        &self,
+        points: &[[f64; 3]],
+        knobs: &[f64],
+        outside: &dyn Outside,
+        scratch: &mut Scratch,
+    ) -> [f64; LANES] {
+        assert!(points.len() <= LANES);
+        let v = &mut scratch.lanes;
+        v.resize(v.len().max(self.ops.len()), [0.0; LANES]);
+        for (i, op) in self.ops.iter().enumerate() {
+            let (done, rest) = v.split_at_mut(i);
+            let to = &mut rest[0];
+            match *op {
+                Op::Input(n @ 0..3) => points.iter().zip(to).for_each(|(p, t)| *t = p[n as usize]),
+                Op::Input(n) => *to = [knobs[n as usize - 3]; LANES],
+                Op::Real(b) => *to = [f64::from_bits(b); LANES],
+                Op::Int(n) => *to = [n as f64; LANES],
+                Op::One(o, a) => lanes1(o, &done[a as usize], to),
+                Op::Two(o, a, b) => lanes2(o, &done[a as usize], &done[b as usize], to),
+                Op::Choose(c, a, b) => {
+                    let (c, a, b) = (&done[c as usize], &done[a as usize], &done[b as usize]);
+                    (0..LANES).for_each(|i| to[i] = if c[i] != 0.0 { a[i] } else { b[i] });
+                }
+                Op::Outside(n, p) => (0..points.len())
+                    .for_each(|i| to[i] = outside.distance(n as usize, p.map(|r| done[r as usize][i])).0),
+            }
+        }
+        v[self.ops.len() - 1]
+    }
+
+    /// Every value the function can have in a region is in the range, up to rounding. The tape does the same as this one within that
+    /// region, without the work that can't matter there.
+    pub fn region(&self, inputs: &[Range], outside: &dyn Outside) -> (Range, Tape) {
+        let mut v: Vec<Range> = Vec::with_capacity(self.ops.len());
+        // An operation that always gives the same as an earlier one is replaced by it.
+        let mut same: Vec<Reg> = Vec::with_capacity(self.ops.len());
+        let mut simpler = false;
+        for (i, op) in self.ops.iter().enumerate() {
+            let get = |r: Reg| v[r as usize];
+            let mut alias = i as Reg;
+            let range = match *op {
+                Op::Input(n) => inputs[n as usize],
+                Op::Real(b) => Range::at(f64::from_bits(b)),
+                Op::Int(n) => Range::at(n as f64),
+                Op::One(o, a) => range1(o, get(a)),
+                Op::Two(o, a, b) => {
+                    let (x, y) = (get(a), get(b));
+                    match op::info(o).name {
+                        "f64.min" | "f32.min" if x.high < y.low => alias = a,
+                        "f64.min" | "f32.min" if y.high < x.low => alias = b,
+                        "f64.max" | "f32.max" if x.low > y.high => alias = a,
+                        "f64.max" | "f32.max" if y.low > x.high => alias = b,
+                        _ => {}
+                    }
+                    range2(o, x, y)
+                }
+                Op::Choose(c, a, b) => {
+                    let test = get(c);
+                    if !test.has(0.0) {
+                        alias = a;
+                        get(a)
+                    } else if test.single() {
+                        alias = b;
+                        get(b)
+                    } else {
+                        get(a).hull(get(b))
+                    }
+                }
+                Op::Outside(n, p) => {
+                    let p = p.map(get);
+                    let middle = p.map(|r| (r.low + r.high) / 2.0);
+                    let reach = p.iter().map(|r| ((r.high - r.low) / 2.0).powi(2)).sum::<f64>().sqrt();
+                    if reach.is_finite() {
+                        let d = outside.distance(n as usize, middle).0;
+                        Range::new(d - reach, d + reach)
+                    } else {
+                        Range::ANY
+                    }
+                }
+            };
+            v.push(range);
+            simpler |= alias != i as Reg;
+            same.push(if alias == i as Reg { alias } else { same[alias as usize] });
+        }
+        let range = *v.last().unwrap();
+        if !simpler {
+            return (range, self.clone());
+        }
+        let mut ops = self.ops.clone();
+        ops.iter_mut().for_each(|op| each_input(op, |r| *r = same[*r as usize]));
+        ops.truncate(*same.last().unwrap() as usize + 1);
+        (range, Tape { ops, inputs: self.inputs }.without_unused())
+    }
+
+    /// `float shape(vec3 p)` in GLSL ES 3.0. Inputs after the first three are in `float knob[]`, and outside distances
+    /// come from `float outside(int index, vec3 p)`.
+    pub fn glsl(&self) -> Result<String, String> {
+        let mut out = String::from("float shape(vec3 p) {\n");
+        let mut names: Vec<String> = Vec::new();
+        let mut real: Vec<bool> = Vec::new();
+        for (i, op) in self.ops.iter().enumerate() {
+            let get = |r: Reg| names[r as usize].as_str();
+            let (is_real, text, plain) = match *op {
+                Op::Input(n @ 0..3) => (true, format!("p.{}", ["x", "y", "z"][n as usize]), true),
+                Op::Input(n) => (true, format!("knob[{}]", n - 3), true),
+                Op::Real(b) => {
+                    let v = f64::from_bits(b);
+                    if !(v as f32).is_finite() {
+                        return Err("a model can't use infinity".into());
+                    }
+                    (true, format!("({v:e})"), true)
+                }
+                Op::Int(n) => {
+                    let n = i32::try_from(n).map_err(|_| "a model can't use whole numbers this large yet")?;
+                    (false, if n == i32::MIN { "(-2147483647 - 1)".into() } else { format!("({n})") }, true)
+                }
+                Op::One(o, a) => (is_float(op::info(o).result), glsl_op(o, get(a), "")?, false),
+                Op::Two(o, a, b) => (is_float(op::info(o).result), glsl_op(o, get(a), get(b))?, false),
+                Op::Choose(c, a, b) => (real[a as usize], format!("{} != 0 ? {} : {}", get(c), get(a), get(b)), false),
+                Op::Outside(n, [x, y, z]) => {
+                    (true, format!("outside({n}, vec3({}, {}, {}))", get(x), get(y), get(z)), false)
+                }
+            };
+            real.push(is_real);
+            names.push(if plain {
+                text
+            } else {
+                writeln!(out, "{} v{i} = {text};", if is_real { "float" } else { "int" }).unwrap();
+                format!("v{i}")
+            });
+        }
+        writeln!(out, "return {};\n}}", names.last().unwrap()).unwrap();
+        Ok(out)
+    }
+
+    /// Finds the operations that only GLSL refuses, so that a model fails when it is compiled.
+    pub(crate) fn check(&self) -> Result<(), String> {
+        for op in &self.ops {
+            if let Op::One(o, _) | Op::Two(o, ..) = op {
+                glsl_op(*o, "", "")?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn is_float(ty: ValTy) -> bool {
+    matches!(ty, ValTy::F32 | ValTy::F64)
+}
+
+fn glsl_op(code: u16, a: &str, b: &str) -> Result<String, String> {
+    let info = op::info(code);
+    let (_, name) = info.name.split_once('.').unwrap();
+    let float = is_float(info.operand);
+    Ok(match name {
+        "eqz" => format!("int({a} == 0)"),
+        "eq" => format!("int({a} == {b})"),
+        "ne" => format!("int({a} != {b})"),
+        "lt" | "lt_s" => format!("int({a} < {b})"),
+        "gt" | "gt_s" => format!("int({a} > {b})"),
+        "le" | "le_s" => format!("int({a} <= {b})"),
+        "ge" | "ge_s" => format!("int({a} >= {b})"),
+        "add" => format!("{a} + {b}"),
+        "sub" => format!("{a} - {b}"),
+        "mul" => format!("{a} * {b}"),
+        "div" | "div_s" => format!("{a} / {b}"),
+        "rem_s" => format!("{a} % {b}"),
+        "and" => format!("{a} & {b}"),
+        "or" => format!("{a} | {b}"),
+        "xor" => format!("{a} ^ {b}"),
+        "neg" => format!("-{a}"),
+        "nearest" => format!("roundEven({a})"),
+        "abs" | "ceil" | "floor" | "trunc" | "sqrt" if float => format!("{name}({a})"),
+        "min" | "max" if float => format!("{name}({a}, {b})"),
+        "copysign" => format!("{b} < 0.0 ? -abs({a}) : abs({a})"),
+        "wrap_i64" | "extend_i32_s" | "demote_f64" | "promote_f32" => a.to_string(),
+        n if n.starts_with("convert_i") => format!("float({a})"),
+        n if n.starts_with("trunc_sat_f") => format!("int({a})"),
+        _ => return Err(format!("a model can't use `{}` yet", info.name)),
+    })
+}
+
+/// One operation. Whole numbers are kept as `f64`, which is exact for all that `check` lets through.
+#[inline(always)]
+fn apply(code: u16, x: f64, y: f64) -> f64 {
+    match code {
+        F64_ADD => return x + y,
+        F64_SUB => return x - y,
+        F64_MUL => return x * y,
+        F64_DIV => return x / y,
+        F64_MIN => return x.min(y),
+        F64_MAX => return x.max(y),
+        F64_ABS => return x.abs(),
+        F64_NEG => return -x,
+        F64_SQRT => return x.sqrt(),
+        _ => {}
+    }
+    let wrap = |n: i64| if op::info(code).result == ValTy::I32 { n as i32 as f64 } else { n as f64 };
+    let (i, j) = (x as i64, y as i64);
+    match op::info(code).name.split_once('.').unwrap().1 {
+        "eqz" => (x == 0.0) as i32 as f64,
+        "eq" => (x == y) as i32 as f64,
+        "ne" => (x != y) as i32 as f64,
+        "lt" | "lt_s" => (x < y) as i32 as f64,
+        "gt" | "gt_s" => (x > y) as i32 as f64,
+        "le" | "le_s" => (x <= y) as i32 as f64,
+        "ge" | "ge_s" => (x >= y) as i32 as f64,
+        "add" if whole(code) => wrap(i.wrapping_add(j)),
+        "sub" if whole(code) => wrap(i.wrapping_sub(j)),
+        "mul" if whole(code) => wrap(i.wrapping_mul(j)),
+        "div_s" => i.checked_div(j).map_or(0.0, wrap),
+        "rem_s" => i.checked_rem(j).map_or(0.0, wrap),
+        "and" => (i & j) as f64,
+        "or" => (i | j) as f64,
+        "xor" => (i ^ j) as f64,
+        "add" => x + y,
+        "sub" => x - y,
+        "mul" => x * y,
+        "div" => x / y,
+        "min" => x.min(y),
+        "max" => x.max(y),
+        "sqrt" => x.sqrt(),
+        "neg" => -x,
+        "abs" => x.abs(),
+        "copysign" => x.copysign(y),
+        "floor" => x.floor(),
+        "ceil" => x.ceil(),
+        "trunc" => x.trunc(),
+        "nearest" => x.round_ties_even(),
+        "wrap_i64" => i as i32 as f64,
+        n if n.starts_with("trunc_sat_f") => {
+            if op::info(code).result == ValTy::I32 {
+                x as i32 as f64
+            } else {
+                x as i64 as f64
+            }
+        }
+        _ => x,
+    }
+}
+
+fn whole(code: u16) -> bool {
+    !is_float(op::info(code).operand)
+}
+
+const F64_ADD: u16 = 0xa0;
+const F64_SUB: u16 = 0xa1;
+const F64_MUL: u16 = 0xa2;
+const F64_DIV: u16 = 0xa3;
+const F64_MIN: u16 = 0xa4;
+const F64_MAX: u16 = 0xa5;
+const F64_ABS: u16 = 0x99;
+const F64_NEG: u16 = 0x9a;
+const F64_SQRT: u16 = 0x9f;
+
+fn lanes1(code: u16, a: &[f64; LANES], to: &mut [f64; LANES]) {
+    let mut each = |f: fn(f64) -> f64| to.iter_mut().zip(a).for_each(|(t, a)| *t = f(*a));
+    match code {
+        F64_ABS => each(f64::abs),
+        F64_NEG => each(|x| -x),
+        F64_SQRT => each(f64::sqrt),
+        _ => to.iter_mut().zip(a).for_each(|(t, a)| *t = apply(code, *a, 0.0)),
+    }
+}
+
+#[inline(always)]
+fn zip(a: &[f64; LANES], b: &[f64; LANES], to: &mut [f64; LANES], f: impl Fn(f64, f64) -> f64) {
+    for i in 0..LANES {
+        to[i] = f(a[i], b[i]);
+    }
+}
+
+fn lanes2(code: u16, a: &[f64; LANES], b: &[f64; LANES], to: &mut [f64; LANES]) {
+    match code {
+        F64_ADD => zip(a, b, to, |x, y| x + y),
+        F64_SUB => zip(a, b, to, |x, y| x - y),
+        F64_MUL => zip(a, b, to, |x, y| x * y),
+        F64_DIV => zip(a, b, to, |x, y| x / y),
+        F64_MIN => zip(a, b, to, |x, y| if x < y { x } else { y }),
+        F64_MAX => zip(a, b, to, |x, y| if x > y { x } else { y }),
+        _ => zip(a, b, to, |x, y| apply(code, x, y)),
+    }
+}
+
+/// How fast an operation's result changes with each operand.
+fn rates(code: u16, x: f64, y: f64) -> (f64, f64) {
+    if whole(code) {
+        return (0.0, 0.0);
+    }
+    match op::info(code).name.split_once('.').unwrap().1 {
+        "add" => (1.0, 1.0),
+        "sub" => (1.0, -1.0),
+        "mul" => (y, x),
+        "div" => (1.0 / y, -x / (y * y)),
+        "min" => {
+            if x <= y {
+                (1.0, 0.0)
+            } else {
+                (0.0, 1.0)
+            }
+        }
+        "max" => {
+            if x >= y {
+                (1.0, 0.0)
+            } else {
+                (0.0, 1.0)
+            }
+        }
+        "sqrt" => (0.5 / x.sqrt(), 0.0),
+        "neg" => (-1.0, 0.0),
+        "abs" => (if x < 0.0 { -1.0 } else { 1.0 }, 0.0),
+        "copysign" => (if (x < 0.0) == (y < 0.0) { 1.0 } else { -1.0 }, 0.0),
+        "demote_f64" | "promote_f32" => (1.0, 0.0),
+        _ => (0.0, 0.0),
+    }
+}
+
+fn range1(code: u16, a: Range) -> Range {
+    let (x, y) = (apply(code, a.low, 0.0), apply(code, a.high, 0.0));
+    match op::info(code).name.split_once('.').unwrap().1 {
+        "eqz" => test(a, Range::at(0.0), "eq"),
+        "neg" => Range::new(y, x),
+        "abs" if a.has(0.0) => Range::new(0.0, x.max(y)),
+        "sqrt" => Range::new(a.low.max(0.0).sqrt(), y),
+        // Conversions to a smaller type can wrap around.
+        "wrap_i64" if x != a.low || y != a.high => Range::ANY,
+        // The rest never go down as the operand goes up, apart from `abs` on one side of 0.
+        _ => Range::of(&[x, y]),
+    }
+}
+
+/// 1 when it is always true, 0 when it never is.
+fn test(a: Range, b: Range, name: &str) -> Range {
+    let (always, never) = match name {
+        "eq" => (a.single() && b.single() && a.low == b.low, a.high < b.low || b.high < a.low),
+        "ne" => (a.high < b.low || b.high < a.low, a.single() && b.single() && a.low == b.low),
+        "lt" | "lt_s" => (a.high < b.low, a.low >= b.high),
+        "gt" | "gt_s" => (a.low > b.high, a.high <= b.low),
+        "le" | "le_s" => (a.high <= b.low, a.low > b.high),
+        _ => (a.low >= b.high, a.high < b.low),
+    };
+    Range { low: always as i32 as f64, high: !never as i32 as f64 }
+}
+
+fn range2(code: u16, a: Range, b: Range) -> Range {
+    let name = op::info(code).name.split_once('.').unwrap().1;
+    if op::is_test(code) {
+        return test(a, b, name);
+    }
+    if a.single() && b.single() {
+        return Range::at(apply(code, a.low, b.low));
+    }
+    // Whole numbers here are small counters; a range that could wrap around isn't worth following.
+    let safe = |r: Range| {
+        if whole(code) && (r.low < -1e9 || r.high > 1e9) { Range::ANY } else { r }
+    };
+    let corners = || {
+        Range::of(&[
+            apply(code, a.low, b.low),
+            apply(code, a.low, b.high),
+            apply(code, a.high, b.low),
+            apply(code, a.high, b.high),
+        ])
+    };
+    match name {
+        "add" => safe(Range::new(a.low + b.low, a.high + b.high)),
+        "sub" => safe(Range::new(a.low - b.high, a.high - b.low)),
+        "min" => Range::new(a.low.min(b.low), a.high.min(b.high)),
+        "max" => Range::new(a.low.max(b.low), a.high.max(b.high)),
+        "mul" => safe(corners()),
+        "div" if !b.has(0.0) => corners(),
+        "copysign" => {
+            let size = range1(F64_ABS, a);
+            if b.low > 0.0 {
+                size
+            } else if b.high < 0.0 {
+                Range::new(-size.high, -size.low)
+            } else {
+                Range::new(-size.high, size.high)
+            }
+        }
+        // With a small mask, no more than the mask.
+        "and" if b.single() && b.low >= 0.0 => Range::new(0.0, b.low),
+        _ => Range::ANY,
+    }
+}

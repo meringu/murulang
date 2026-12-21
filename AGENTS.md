@@ -6,6 +6,7 @@ murulang.henare.dev. `docs/reference.md` defines the language; `docs/internals.m
 | Folder | |
 |---|---|
 | `crates/murulang` | the compiler, without dependencies: `lexer` → `parser` → `check` (types, `cases` for coverage) → `ir` → `opt` → `codegen` → `wasm`; `link` copies imports in |
+| `shape`, `tape` in `crates/murulang` | models for Muru3D: numbers as inputs, slopes, regions, GLSL |
 | `crates/murulang/std` | the libraries, in Murulang; comments above exports are their documentation |
 | `crates/muru` | command line and language server |
 | `crates/web` | the compiler for the browser |

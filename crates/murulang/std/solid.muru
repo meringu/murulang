@@ -1,6 +1,8 @@
 # Solid shapes. Each one gives the distance from a point to its surface: negative inside, positive outside.
 # Shapes are centred on (0, 0, 0), and z points up.
 
+import math from "math.wasm"
+
 type Vec = (f64, f64, f64)
 
 export sphere : (Vec, f64) -> f64
@@ -27,6 +29,36 @@ cylinder((x, y, z), radius, height) =
   (i, j) = (max(side, 0), max(end, 0))
   sqrt(i * i + j * j) + min(max(side, end), 0)
 
+# Stands upright, narrowing from one radius to the other.
+export cone : (Vec, f64, f64, f64) -> f64
+cone((x, y, z), bottom_radius, top_radius, height) =
+  # Everything happens in the slice through the axis: how far out, and how far up.
+  out = sqrt(x * x + y * y)
+  radius = if z < 0 then bottom_radius else top_radius
+  # The nearest point of the ends, then the nearest point of the slope
+  (a, b) = (max(out - radius, 0), abs(z) - height / 2)
+  narrowing = top_radius - bottom_radius
+  along = ((out - bottom_radius) * narrowing + (z + height / 2) * height) / (narrowing * narrowing + height * height)
+  t = max(0, min(1, along))
+  (c, d) = (out - bottom_radius - narrowing * t, z + height / 2 - height * t)
+  nearest = sqrt(min(a * a + b * b, c * c + d * d))
+  if c < 0 and b < 0 then -nearest else nearest
+
+# A cylinder with round ends. The height includes them.
+export capsule : (Vec, f64, f64) -> f64
+capsule((x, y, z), radius, height) =
+  up = max(abs(z) - max(height / 2 - radius, 0), 0)
+  sqrt(x * x + y * y + up * up) - radius
+
+# A six-sided bar that stands upright, such as a nut. The width is from one flat side to the opposite one.
+export hexagon : (Vec, f64, f64) -> f64
+hexagon((x, y, z), width, height) =
+  (a, b) = (abs(x), abs(y))
+  side = max(a, 0.5 * a + 0.8660254037844386 * b) - width / 2
+  end = abs(z) - height / 2
+  (i, j) = (max(side, 0), max(end, 0))
+  sqrt(i * i + j * j) + min(max(side, end), 0)
+
 # A ring that lies flat. `thickness` is the radius of the tube.
 export torus : (Vec, f64, f64) -> f64
 torus((x, y, z), radius, thickness) =
@@ -35,7 +67,7 @@ torus((x, y, z), radius, thickness) =
 
 # Use it on the point: `sphere(move(p, (10, 0, 0)), 5)` is a sphere at (10, 0, 0).
 export move : (Vec, Vec) -> Vec
-move((x, y, z), (a, b, c)) = (x - a, y - b, z - c)
+move((x, y, z), (right, back, up)) = (x - right, y - back, z - up)
 
 # Lays something upright along x.
 export along_x : Vec -> Vec
@@ -45,12 +77,55 @@ along_x((x, y, z)) = (y, z, x)
 export along_y : Vec -> Vec
 along_y((x, y, z)) = (z, x, y)
 
+# Turns something around the axis along x, by an angle in degrees.
+export turn_x : (Vec, f64) -> Vec
+turn_x((x, y, z), degrees) =
+  (b, c) = turn(y, z, degrees)
+  (x, b, c)
+
+export turn_y : (Vec, f64) -> Vec
+turn_y((x, y, z), degrees) =
+  (c, a) = turn(z, x, degrees)
+  (a, y, c)
+
+export turn_z : (Vec, f64) -> Vec
+turn_z((x, y, z), degrees) =
+  (a, b) = turn(x, y, degrees)
+  (a, b, z)
+
+turn(a, b, degrees) =
+  angle = degrees * math.pi / 180
+  (cos, sin) = (math.cos(angle), math.sin(angle))
+  (a * cos + b * sin, b * cos - a * sin)
+
+# Copies something that stands off the z axis, near positive x, this many times in a circle around the axis.
+export around : (Vec, f64) -> Vec
+around((x, y, z), copies) =
+  step = math.tau / copies
+  nearest = round(math.atan2(y, x) / step) * step
+  (cos, sin) = (math.cos(nearest), math.sin(nearest))
+  (x * cos + y * sin, y * cos - x * sin, z)
+
+# Copies something this many times along x, this far apart, with the row centred.
+export row_x : (Vec, f64, f64) -> Vec
+row_x((x, y, z), copies, spacing) = (x - nearest(x, copies, spacing), y, z)
+
+export row_y : (Vec, f64, f64) -> Vec
+row_y((x, y, z), copies, spacing) = (x, y - nearest(y, copies, spacing), z)
+
+nearest(x, copies, spacing) =
+  first = (copies - 1) / 2
+  (max(0, min(copies - 1, round(x / spacing + first))) - first) * spacing
+
 # Makes the other half the mirror image of the half where x is positive.
 export mirror_x : Vec -> Vec
 mirror_x((x, y, z)) = (abs(x), y, z)
 
 export mirror_y : Vec -> Vec
 mirror_y((x, y, z)) = (x, abs(y), z)
+
+export mirror_z : Vec -> Vec
+mirror_z((x, y, z)) = (x, y, abs(z))
 
 export join : (f64, f64) -> f64
 join(a, b) = min(a, b)
@@ -69,6 +144,14 @@ blend(a, b, size) =
   near = max(size - abs(a - b), 0)
   min(a, b) - near * near / (4 * size)
 
+# Cuts the second shape out of the first, with a smooth curve where they meet.
+export blend_cut : (f64, f64, f64) -> f64
+blend_cut(a, b, size) = -blend(-a, b, size)
+
 # A wall of this thickness, inside the shape's surface.
 export hollow : (f64, f64) -> f64
 hollow(shape, wall) = max(shape, -(shape + wall))
+
+# Adds this much on every side, which rounds the corners.
+export grow : (f64, f64) -> f64
+grow(shape, by) = shape - by

@@ -26,7 +26,18 @@ murulang.henare.dev. `docs/reference.md` defines the language; `docs/internals.m
   must give back all memory; `tests/heap.rs` checks random ones, and every test that runs a command checks it too.
 - MuruOS (github.com/meringu/MuruOS) builds its commands with the compiler as a library, at a fixed commit.
 - The website has no dependencies and no build step for its JavaScript. Browser features must be Baseline Widely available.
-- Text is plain and says what things do.
+
+## Writing
+
+Rules for the documentation, the website, messages and comments. Reread every changed sentence against them before a push.
+
+- Write what happens, where, and to what: "Commands and files stay in the memory of this tab, and aren't sent to a server",
+  not "nothing you do leaves this page". A reader has to be able to check the sentence, or act on it.
+- Test: if a sentence would fit on the page of any other product, or needs the reader to work out what it refers to, replace
+  it with the fact behind it, or remove it.
+- No slogans and no drama: "nothing you do ...", "that is all it takes", "costs nothing", "the price is", "is a promise",
+  "disappears", "magic". No things that act like people ("the types travel", "the compiler quietly ...").
+- No praise ("small, fast", "simply", "powerful") without a number or an example next to it.
 
 ## Checks
 

@@ -52,6 +52,6 @@ read_rest!(stream, before) =
 export close! : Stream -> ()
 close!(Stream(fd)) = wasi.close!(fd)
 
-# Whether a person is at the other end
+# Whether it is a terminal, and not a file or a pipe
 export is_terminal! : Stream -> bool
 is_terminal!(Stream(fd)) = wasi.terminal!(fd)

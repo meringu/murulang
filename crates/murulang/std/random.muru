@@ -1,4 +1,4 @@
-# Numbers that nobody can predict
+# Random numbers from the operating system, or from the browser in the playground
 
 import std/wasi
 

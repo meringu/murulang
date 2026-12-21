@@ -1,6 +1,7 @@
 # Playground guide
 
-The playground compiles your program as you type, in your browser, and runs it.
+The playground compiles and runs your program as you type. The compiler runs in your browser, and your program isn't
+sent to a server.
 
 | Your program has | You get |
 |---|---|
@@ -123,8 +124,8 @@ Press Play sound to hear it. Edits are heard while it plays, without starting ag
 
 ## Games
 
-A game has a **state**: a value that holds everything about one moment. It can have any type. `game.play!` takes the first
-state and two functions:
+A game has a **state**: a value that holds everything about one moment. It can have any type. `game.play!` takes the
+first state and two functions:
 
 - one that gives the next state from the last one and the keys that are down, 60 times a second
 - one that draws a state
@@ -182,7 +183,8 @@ power(x, n) = x * power(x, n - 1)
 
 - A program that runs for more than 5 seconds without finishing or drawing a frame is stopped.
 - A program can import the libraries and the examples, but not a file from your computer.
-- Your program is kept in this browser. Copy link puts all of it in the address, so nothing is stored on a server.
+- Your program is saved in this browser, on this computer. Copy link makes an address with the whole program after the `#`.
+  Browsers don't send that part to a server, and anyone who opens the link gets the program.
 - A module that you download asks its page for the canvas, the sound or the game it uses.
   [Using it from JavaScript](/javascript.html#what-a-program-asks-for) shows how to answer.
 

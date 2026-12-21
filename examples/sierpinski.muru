@@ -1,5 +1,4 @@
-# Where the binary digits of x and y have no 1 in common, colour the point.
-# That is all it takes.
+# Colours the points where the binary digits of x and y have no 1 in common.
 import "canvas.muru"
 
 main! = canvas.picture!(sierpinski)

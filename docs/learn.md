@@ -1,8 +1,7 @@
 # Learn Murulang
 
-Murulang is a small functional language that compiles to WebAssembly. You describe what a value is, as a set of
-equations, and the compiler turns them into a small module that runs as a command, in a web page, or on any computer that
-runs WebAssembly.
+Murulang is a small functional language that compiles to WebAssembly. You write functions as
+equations. The compiler turns them into a WebAssembly file, which can run as a command or in a web page.
 
 This page goes through the whole language. Every program on it opens in the playground, where you can change it.
 
@@ -36,8 +35,8 @@ factorial(0) = 1
 factorial(n) = n * factorial(n - 1)
 ```
 
-Read it as two facts: the factorial of 0 is 1, and the factorial of any other `n` is `n` times the factorial of the number
-before it. The `0` and the `n` are **patterns**. A number matches itself, and a name matches anything.
+Read it as two facts: the factorial of 0 is 1, and the factorial of any other `n` is `n` times the factorial of the
+number before it. The `0` and the `n` are **patterns**. A number matches itself, and a name matches anything.
 
 Add `if` and a condition for cases that a pattern can't express. This is a **guard**.
 
@@ -171,7 +170,7 @@ add : (Point, Point) -> Point
 add((ax, ay), (bx, by)) = (ax + bx, ay + by)
 ```
 
-Tuples cost nothing. They never exist in memory; their parts travel as separate values.
+A tuple takes no memory: the compiler passes its parts as separate values.
 
 ## Pipes
 
@@ -194,7 +193,7 @@ main = greet("Ana")
 greet(name) = "Kia ora, " ++ name ++ "!"
 ```
 
-The type of text is `bytes`, because that is what it is: a row of bytes, usually with UTF-8 in it. `text[0]` is the first
+The type of text is `bytes`: a row of bytes, usually in UTF-8. `text[0]` is the first
 byte as a number, and `'a'` is the number of the letter a. A text can also be a pattern, with the rest of it named:
 
 ```muru = "verbose"
@@ -216,8 +215,9 @@ sum([]) = 0
 sum([first, ..rest]) = first + sum(rest)
 ```
 
-`++` joins lists, `len` counts their items, and `list[0]` is the first one. Lists never change either: joining gives a new
-list. When nothing else uses the old one, the compiler quietly reuses its memory, so adding items one by one is quick.
+`++` joins lists, `len` counts their items, and `list[0]` is the first one. Lists never change either: joining gives a
+new list. If the program doesn't use the old one again, the new items go into its memory and nothing is copied, so
+adding items one by one is fast.
 
 ## Using libraries
 
@@ -271,7 +271,7 @@ area(Nothing) = 0
 Leave one out, and the compiler says which.
 
 Two such types are always there. `Option(a)` is `Some(value)` or `None`, for a value that may be missing. `Result(a)` is
-`Ok(value)` or `Error(message)`, for work that can fail. The compiler makes you look at both cases:
+`Ok(value)` or `Error(message)`, for work that can fail. A `match` has to cover both cases:
 
 ```muru = "not a number"
 import std/bytes
@@ -297,11 +297,11 @@ main! =
   io.print!("How are you?\n")
 ```
 
-The lines of the block run from top to bottom. `io.print!` gives back `()`, which is the value that says nothing. When a
+The lines of the block run from top to bottom. `io.print!` has no result to give, so it gives `()`. When a
 line gives something else, name it, or write `_ = ` in front to say that you don't need it.
 
-Only a function with a `!` may use another one with a `!`. So a name without it is a promise: that function always gives
-the same answer for the same arguments, and calling it changes nothing.
+Only a function with a `!` may use another one with a `!`. So a function without a `!` always gives the same
+answer for the same arguments, and never prints or changes a file.
 
 ```muru error
 import std/io
@@ -331,8 +331,8 @@ there it can only warn.
 
 ## Pictures
 
-The playground has a file called `canvas.muru`, with functions that draw. `canvas.picture!` wants a function that takes a
-position and gives a colour, and calls it once for every point. `x` goes from 0 at the left to 1 at the right, and `y`
+The playground has a file called `canvas.muru`, with functions that draw. `canvas.picture!` wants a function that takes
+a position and gives a colour, and calls it once for every point. `x` goes from 0 at the left to 1 at the right, and `y`
 from 0 at the top to 1 at the bottom. The colour is red, green and blue, each from 0 to 1.
 
 ```muru live
@@ -369,8 +369,8 @@ rings(x, y, time) =
   color.hsv(distance + time / 10, 0.6, 0.6 + wave * 0.3)
 ```
 
-`rings` has no `!`: its colour depends only on its arguments. That is what makes it quick, because the playground can
-work on many rows at the same time.
+`rings` has no `!`: its colour depends only on its arguments. So the playground can calculate several rows of the
+picture at the same time, one on each processor core.
 
 ## Where next
 

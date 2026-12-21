@@ -7,12 +7,12 @@ WebAssembly module.
 
 A source file is UTF-8 text, usually named `something.muru`. `#` starts a comment that runs to the end of the line.
 
-Top-level declarations start in the first column. Everything indented below a declaration belongs to it. Indentation uses
-spaces; a tab is an error.
+Top-level declarations start in the first column. Everything indented below a declaration belongs to it. Indentation
+uses spaces; a tab is an error.
 
-A **block** is one or more lines at the same indentation: any number of bindings and calls, then one expression, which is
-the block's value. A block can follow `=`, `then`, `else`, `->` and `=>`. Each of those can also be followed by a single
-expression on the same line.
+A **block** is one or more lines at the same indentation: any number of bindings and calls, then one expression, which
+is the block's value. A block can follow `=`, `then`, `else`, `->` and `=>`. Each of those can also be followed by a
+single expression on the same line.
 
 ```muru
 export hypotenuse : (f64, f64) -> f64
@@ -22,16 +22,16 @@ hypotenuse(a, b) =
   sqrt(a2 + b2)
 ```
 
-An expression continues onto the next line when that line is indented further, when it starts with an operator other than
-`-`, or inside parentheses and brackets. `then` and `else` may also start a line.
+An expression continues onto the next line when that line is indented further, when it starts with an operator other
+than `-`, or inside parentheses and brackets. `then` and `else` may also start a line.
 
 ## Names
 
 Names start with a letter or `_` and continue with letters, digits and `_`. The name of a function that has
 [effects](#effects) ends in `!`. The cases of a type start with a capital letter, and so do types by custom.
 
-These words are reserved: `and`, `else`, `export`, `false`, `host`, `if`, `import`, `match`, `not`, `or`, `then`, `true`,
-`type`.
+These words are reserved: `and`, `else`, `export`, `false`, `host`, `if`, `import`, `match`, `not`, `or`, `then`,
+`true`, `type`.
 
 A local name is given a value once. Giving it another value in the same scope, or in a scope inside it, is an error.
 A local name may hide a function of the same name.
@@ -46,7 +46,7 @@ A local name may hide a function of the same name.
 | `bytes` | text, or any other row of bytes |
 | `[A]` | a list of values of one type |
 | `(A, B, ...)` | a tuple of two or more values |
-| `()` | one value, `()`, that says nothing |
+| `()` | the single value `()`, for functions that have no result |
 | `A -> B`, `(A, B) -> C` | a function; only for [parameters](#functions-as-arguments) |
 
 `type Name = ...` gives a type another name. The two are interchangeable.
@@ -74,7 +74,8 @@ total(Node(left, n, right)) = total(left) + n + total(right)
 
 A type with one case makes a new type that can't be mixed up with what it holds: `type Metres = Metres(f64)`.
 
-A type can have parameters, written in small letters: `type Pair(a, b) = Pair(a, b)`. These two are part of the language:
+A type can have parameters, written in small letters: `type Pair(a, b) = Pair(a, b)`. These two are part of the
+language:
 
 ```muru part
 type Option(a) = Some(a) | None
@@ -111,13 +112,13 @@ last([x, ..rest], _) = last(rest, x)
 ### Literals
 
 `42`, `1_000_000`, `0xff8800` and `0b1010` take whichever number type the surrounding code needs, and are `i32` if
-nothing decides it. `1.5` and `2.5e-3` are `f64`, or `f32` where the surrounding code needs it. Decimal literals must fit
-their type. Hexadecimal and binary literals may use all of its bits, so `0xffffffff` is the `i32` value `-1`.
+nothing decides it. `1.5` and `2.5e-3` are `f64`, or `f32` where the surrounding code needs it. Decimal literals must
+fit their type. Hexadecimal and binary literals may use all of its bits, so `0xffffffff` is the `i32` value `-1`.
 
 Nothing else converts by itself. Use `i32(x)`, `i64(x)`, `f32(x)` and `f64(x)`.
 
-`"text"` is a `bytes` value with the UTF-8 of what is between the quotes, which has to be on one line. `'a'` is the number
-of a single byte, 97 here, and takes any whole-number type that it is needed as. Both understand these escapes:
+`"text"` is a `bytes` value with the UTF-8 of what is between the quotes, which has to be on one line. `'a'` is the
+number of a single byte, 97 here, and takes any whole-number type that it is needed as. Both understand these escapes:
 
 | Escape | Byte |
 |---|---|
@@ -129,8 +130,8 @@ of a single byte, 97 here, and takes any whole-number type that it is needed as.
 
 ## Functions
 
-A function is one or more equations with the same name, written together. They are tried from top to bottom, and the first
-one whose patterns and guard match gives the result.
+A function is one or more equations with the same name, written together. They are tried from top to bottom, and the
+first one whose patterns and guard match gives the result.
 
 ```muru = 12
 main = gcd(48, 36)
@@ -173,8 +174,8 @@ sign(_) = 1
 ### Functions as arguments
 
 A parameter can be a function. The argument is the name of a function, one from a library, or one written on the spot:
-`x => x + 1`, or `(x, y) => x + y` for two parameters. What comes before `=>` can be patterns that always match, and what
-comes after it can be a block. It may use the names around it.
+`x => x + 1`, or `(x, y) => x + y` for two parameters. What comes before `=>` can be patterns that always match, and
+what comes after it can be a block. It may use the names around it.
 
 ```muru = 12
 main = twice(3, n => n * 2)
@@ -184,16 +185,17 @@ twice(x, f) = f(f(x))
 ```
 
 Functions are only for passing along. They can't be the result of a function, or be part of a tuple, a list or another
-type. In return, they cost nothing: the compiler makes a copy of `twice` for each function that it is given.
+type. The compiler makes a copy of `twice` for each function that it is given, and the copy calls that
+function directly.
 
 ### Recursion
 
-Murulang has no loops. A call that is the last thing a function does is a **tail call**. A function that tail-calls itself
-compiles to a loop, and functions that tail-call each other use WebAssembly's tail-call instruction. Neither grows the
-stack, however long they run.
+Murulang has no loops. A call that is the last thing a function does is a **tail call**. A function that tail-calls
+itself compiles to a loop, and functions that tail-call each other use WebAssembly's tail-call instruction. Neither
+grows the stack, however long they run.
 
-For whole numbers this also covers a self-call whose result is only added to, or multiplied by, something else, as in
-`n * factorial(n - 1)`. Any other recursion uses the stack, which overflows after some tens of thousands of nested calls.
+For whole numbers this also covers a self-call whose result is only added to, or multiplied by, something else, as in `n
+* factorial(n - 1)`. Any other recursion uses the stack, which overflows after some tens of thousands of nested calls.
 
 ## Effects
 
@@ -228,8 +230,8 @@ A program is run in one of two ways.
 
 `main = ...` is a constant. `muru run` and the playground show its value.
 
-`main! = ...` is a command, and starts when the program does. `main!(args) = ...` gets the arguments that the
-command was given as a list of `bytes`, without the name of the command. If it gives an `i32`, that is the command's exit
+`main! = ...` is a command, and starts when the program does. `main!(args) = ...` gets the arguments that the command
+was given as a list of `bytes`, without the name of the command. If it gives an `i32`, that is the command's exit
 status, where 0 says that all went well. If it gives `()`, the status is 0.
 
 ## Expressions
@@ -258,9 +260,9 @@ From tightest to loosest:
 Comparisons don't chain: write `0 < x and x < 10`. Text, lists and tuples are compared part by part from the front, and
 of two that start the same the shorter one comes first. Cases are in the order that the type lists them.
 
-Whole-number division rounds towards zero, and `%` takes the sign of its left side. Dividing a whole number by zero stops
-the program with an error, and so does `x[i]` with a position that isn't there. Dividing a floating-point number by zero
-gives infinity or NaN.
+Whole-number division rounds towards zero, and `%` takes the sign of its left side. Dividing a whole number by zero
+stops the program with an error, and so does `x[i]` with a position that isn't there. Dividing a floating-point number
+by zero gives infinity or NaN.
 
 ### if
 
@@ -342,7 +344,7 @@ What you use is copied into your module, so a program is always a single file.
 Import the source where you can. It has everything that the file exports: functions on any type, functions with effects,
 and the types themselves.
 
-A `.wasm` file offers less, but is just as strictly checked. `muru build` writes the types of its exports in a custom
+The compiler checks calls to a `.wasm` file too. `muru build` writes the types of its exports in a custom
 section named `murulang`, and a wrong argument is an error in your program. Only pure functions that work on numbers,
 bools and tuples of them can be used. A module from another compiler has no such section and is refused; run it next to
 your program and use it through [`host`](#functions-of-the-host).
@@ -375,15 +377,15 @@ them. [Using it from JavaScript](/javascript.html#what-a-program-asks-for) shows
 ## Memory
 
 Numbers, bools, tuples and small types with cases are never put in memory. Text, lists and larger types are, and their
-memory is used again as soon as the last use is over. There is no garbage collector, and so no pauses. A value can't
-contain itself, so nothing is missed.
+memory is used again as soon as the last use is over. There is no garbage collector: the program counts how many places
+use a value, and frees it at zero. A value can't contain itself, so every count reaches zero in the end.
 
 `++` and list patterns on a value that isn't used again change it in place instead of copying it.
 
 ## What the compiler may change
 
-The compiler is free to skip calls of pure functions whose result isn't used, compute something once instead of twice, and
-change the order of work. The result is the same, with one exception: a value that is never used may never be computed, so
-a division by zero or an endless recursion hidden in it may not happen.
+The compiler is free to skip calls of pure functions whose result isn't used, compute something once instead of twice,
+and change the order of work. The result is the same, with one exception: a value that is never used may never be
+computed, so a division by zero or an endless recursion hidden in it may not happen.
 
 Functions with effects run exactly when the program says, in order.

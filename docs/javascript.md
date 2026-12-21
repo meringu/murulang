@@ -1,7 +1,7 @@
 # Using it from JavaScript
 
-A compiled program is an ordinary WebAssembly module. One that only works things out has no imports, and needs no extra
-JavaScript to load. One that does things asks its host for them, and the host can be your page.
+A compiled program is an ordinary WebAssembly module. If it has no effects, it has no imports, and you can load it as it
+is. If it prints, draws or reads files, it calls functions that its host provides, and the host can be your page.
 
 ## On a web page
 
@@ -80,12 +80,12 @@ Each tuple that reaches JavaScript becomes a new array, and one for every point 
 three parts into one number. `color.muru` is one of the [playground's files](/libraries.html#color-muru).
 
 A pure function depends on nothing but its arguments, so you can split a picture between Web Workers. Give each worker
-some of the rows; they don't need to share anything.
+some of the rows.
 
 ## What a program asks for
 
-A program with a `main!` exports `_start`, which runs it. What it uses from its host are its imports. This one uses a
-function of its own invention, [declared with `host`](/reference.html#functions-of-the-host):
+A program with a `main!` exports `_start`, which runs it. What it uses from its host are its imports. This one calls two
+functions that your page has to provide, [declared with `host`](/reference.html#functions-of-the-host):
 
 ```muru
 host title! : bytes -> () from "page"
@@ -115,8 +115,8 @@ exports._start();
 The playground is such a host. Its [worker](https://github.com/meringu/murulang/blob/main/site/static/worker.js) has the
 functions for `canvas.muru`, `sound.muru` and `game.muru`, and you can copy what you need.
 
-The libraries for files, printing and time use [WASI](https://wasi.dev), under the name `wasi_snapshot_preview1`. Node.js
-has it built in, and the worker above has the part that printing needs.
+The libraries for files, printing and time use [WASI](https://wasi.dev), under the name `wasi_snapshot_preview1`.
+Node.js has it built in, and the worker above has the part that printing needs.
 
 ## When something goes wrong
 
@@ -161,7 +161,8 @@ main = shapes.distance(0, 0, 3, 4)
 ```
 
 You can also give someone a compiled module without its source. After `muru build shapes.muru`, they write
-`import "shapes.wasm"`. The types travel inside the file, and `muru types shapes.wasm` lists them. Either way, the
+`import "shapes.wasm"`. The file contains the types of its functions, and
+`muru types shapes.wasm` lists them. Either way, the
 functions you use are copied into the new module.
 
 ## Browsers

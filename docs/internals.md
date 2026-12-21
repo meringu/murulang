@@ -10,25 +10,26 @@ a WebAssembly module.
 3. **Check.** Type inference gives every expression one type, and makes sure that only functions with a `!` have effects.
    A second check proves that the equations of each function cover every argument, and names a missing case if they
    don't.
-4. **Lower.** Equations, guards and patterns become plain `if` expressions on WebAssembly values. Tuples disappear here:
-   a function that takes a pair becomes one that takes two values. Functions that work on any type, or take another
+4. **Lower.** Equations, guards and patterns become plain `if` expressions on WebAssembly values. Tuples become separate
+   values: a function that takes a pair becomes one that takes two values. Functions that work on any type, or take another
    function, get a copy for each use, and the memory of text and lists is managed from here on.
 5. **Optimise.** Described below.
 6. **Generate.** Expressions become instructions, and self-calls become loops.
 
 Try it: write something in the [playground](/) and open the WebAssembly tab.
 
-## What purity buys
+## What pure functions make possible
 
-A function without a `!` can only compute a value. It can't print, remember, or change anything. That gives the optimiser
-freedom that a compiler for C or JavaScript has to prove first, every time:
+A function without a `!` can only compute a value. It can't print, or change a file or a variable. So the optimiser can
+always make these changes, which a compiler for C or JavaScript can make only after proving that the call has no
+effects:
 
 - A call whose result isn't used can go.
 - Two equal calls can become one.
 - A function can be copied into its caller, and its arguments moved to where they are used.
 - `n + sum(n - 1)` can be added up in another order, so that it needs no stack.
 
-It is also why the playground can split a picture between several workers without any coordination.
+For the same reason, the playground can give each of several web workers some rows of a picture to calculate.
 
 Calls of functions with a `!`, and everything that touches memory, stay in the order they were written.
 
@@ -42,8 +43,8 @@ It repeats these until nothing changes:
 - **Share**: compute equal expressions once.
 - **Drop**: leave out functions that no export needs.
 
-A test makes 600 random programs, compiles each with and without the optimiser, and checks that the answers are the same.
-Another makes 200 that work on text, lists and trees, and works out for itself what they should print.
+A test makes 600 random programs, compiles each with and without the optimiser, and checks that the answers are the
+same. Another makes 200 that work on text, lists and trees, and works out for itself what they should print.
 
 ## Recursion without a stack
 
@@ -65,8 +66,8 @@ sum(0) = 0
 sum(n) = n + sum(n - 1)
 ```
 
-Whole-number addition gives the same answer in any order, even when it overflows. So the compiler adds a hidden total, and
-gets the same loop:
+Whole-number addition gives the same answer in any order, even when it overflows. So the compiler adds a hidden total,
+and gets the same loop:
 
 ```
 (func $sum (param i32) (result i32)
@@ -89,16 +90,16 @@ gets the same loop:
   end)
 ```
 
-Multiplication works the same way. Floating-point addition doesn't, since its rounding depends on the order, so there the
-stack is used.
+Multiplication works the same way. Floating-point addition doesn't, since its rounding depends on the order, so there
+the stack is used.
 
 Functions that tail-call each other use the `return_call` instruction.
 
 ## Text, lists and trees in memory
 
 Text and lists are three numbers: the block of memory that holds them, the address of the first item, and how many there
-are. So the rest of a list is the same block with another start, and taking a list apart copies nothing. Constant text has
-no block, because it is part of the module. A type with cases stays in plain values when it is small, such as
+are. So the rest of a list is the same block with another start, and taking a list apart copies nothing. Constant text
+has no block, because it is part of the module. A type with cases stays in plain values when it is small, such as
 `Option(i32)`, and otherwise becomes the address of a block.
 
 Each block counts how many values use it. The compiler knows where each value is used for the last time, and hands it
@@ -106,9 +107,9 @@ over there instead of counting up and down. When the count reaches zero, the blo
 size, and the next value of that size takes it. Values never change, so none can come to contain itself, and counting is
 enough.
 
-It also shows when a value is about to be forgotten. `list ++ [x]`, where nothing else uses `list`, puts `x` behind the
-other items in the same block. A function that builds a list one item at a time works like a loop that fills an array,
-although each step gives a new list.
+The count also shows whether anything else uses a value. `list ++ [x]`, where nothing else uses `list`, puts `x` behind
+the other items in the same block. A function that builds a list one item at a time works like a loop that fills an
+array, although each step gives a new list.
 
 The functions that do this are in
 [`prelude.muru`](https://github.com/meringu/murulang/blob/main/crates/murulang/std/prelude.muru), in Murulang, and a
@@ -118,12 +119,12 @@ program that needs no memory gets none of them. A test checks that programs give
 
 `list.map(names, n => n ++ "!")` doesn't pass a function while it runs. The compiler makes a copy of `list.map` that
 calls the lambda directly, and what the lambda uses from around it becomes extra parameters of the copy. After that,
-the optimiser treats it like any other code, and small ones disappear into the loop.
+the optimiser treats it like any other code, and copies small ones into the loop.
 
 This is why functions can only be passed along, and not stored: the compiler always has to know which one it is. The
 exception is a function given to the host, which gets a number in the module's table.
 
-## Modules that know their types
+## Types in compiled modules
 
 WebAssembly knows `i32` and `f64`, but not that three `f64` values are a colour, or that an `i32` is a `bool`. So the
 compiler adds a custom section called `murulang`, which other tools ignore:
@@ -133,12 +134,12 @@ mix : ((f64, f64, f64), (f64, f64, f64), f64) -> (f64, f64, f64)
 pack : ((f64, f64, f64)) -> i32
 ```
 
-An import of a `.wasm` file reads that section and checks your calls against it. Then the functions you use are copied into your module,
-rather than being looked up when it runs. Functions without loops are turned back into expressions first, so even a call
-into a compiled module can be inlined and simplified.
+An import of a `.wasm` file reads that section and checks your calls against it. Then the functions you use are copied
+into your module, rather than being looked up when it runs. Functions without loops are turned back into expressions
+first, so even a call into a compiled module can be inlined and simplified.
 
-This is closer to a static library than to a `.dll` or `.so` file. The price is that two modules that use the same library
-each have a copy. For functions this small the copy is usually smaller than the code that would connect them.
+So two modules that use the same library each have a copy, as with a static library in C. For functions this small the
+copy is usually smaller than the code that would connect them.
 
 ## Is it fast?
 
@@ -158,9 +159,9 @@ Two small benchmarks, run in Node 26 on the same computer. Less is better.
 | A WebAssembly loop written by hand | 24 ms | 80 bytes |
 | Murulang before version 0.2 | 158 ms | 295 bytes |
 
-`fib` wins because of the hidden total: one of its two calls becomes a loop, so it makes half as many calls. The
-hand-written version is the direct translation; by making the same change by hand you would get the same speed. The second
-table is what to expect in general, which is the speed of a good hand-written loop.
+`fib` is faster because of the hidden total: one of its two calls becomes a loop, so it makes half as many calls. The
+hand-written version is the direct translation; by making the same change by hand you would get the same speed. The
+second table is what to expect in general, which is the speed of a good hand-written loop.
 
 Around 35 bytes of each module are the section with its types.
 

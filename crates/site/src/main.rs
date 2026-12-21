@@ -13,13 +13,13 @@ use std::path::Path;
 
 /// File name, title, and description of each page made from Markdown, in reading order.
 const PAGES: &[(&str, &str, &str)] = &[
-    ("learn", "Learn Murulang", "A tour of the language, from one line to a moving picture."),
-    ("reference", "Language reference", "Every rule of the language."),
+    ("learn", "Learn Murulang", "An introduction to Murulang, with programs to run and change."),
+    ("reference", "Language reference", "Syntax, types, patterns, effects, imports and built-in functions."),
     ("libraries", "Libraries", "The functions that come with Murulang."),
     ("playground", "Playground guide", "Pictures, animation, sound and games in the playground."),
     ("javascript", "Using it from JavaScript", "Calling compiled programs from a web page, and the muru command."),
     ("editors", "Editors", "Highlighting, errors and completion in VS Code, Neovim, Vim and others."),
-    ("internals", "How it works", "How the compiler makes small, fast WebAssembly."),
+    ("internals", "How it works", "The steps of the compiler, its optimiser, how it manages memory, and benchmarks."),
 ];
 
 struct Example {
@@ -59,7 +59,8 @@ fn main() {
         })
         .collect();
     let playground = fs::read_to_string(root.join("site/playground.html")).unwrap().replace("{{examples}}", &options);
-    let description = "A small functional language that compiles to tiny WebAssembly. Write a function, see a picture.";
+    let description =
+        "Murulang is a small functional language that compiles to WebAssembly. Write and run programs in your browser.";
     page("index", "Playground", description, &nav("index"), &playground, "playground.js");
 
     for (file, title, description) in PAGES {

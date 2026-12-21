@@ -1,5 +1,5 @@
 # Ray marching: from the eye, step along each ray by the distance to the
-# nearest thing. That can never go through anything.
+# nearest thing. Nothing is closer than that, so a step can't go through it.
 import "canvas.muru"
 import std/math
 import "vec.muru"

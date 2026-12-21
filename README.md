@@ -1,6 +1,6 @@
 # Murulang
 
-A small functional language that compiles to small WebAssembly modules: commands, functions for a web page, pictures and
+A small functional language that compiles to WebAssembly. Use it for commands, functions for a web page, pictures and
 games. Try it at [murulang.henare.dev](https://murulang.henare.dev).
 
 ```muru
@@ -19,10 +19,10 @@ area(Box(width, height)) = width * height
 ```
 
 - Functions are equations with patterns and guards, and the compiler checks that they cover every case.
-- Types are worked out for you. Exports state theirs.
-- A name that ends in `!` does something. Every other function is pure.
-- Text, lists and trees never change, and their memory is used again at once, without a garbage collector.
-- Recursion that can be a loop becomes one.
+- The compiler works out the types. Only exported functions need theirs written down.
+- Functions that print, read files or have another effect have a name that ends in `!`. All others are pure.
+- Text, lists and trees never change. Their memory is freed after their last use, without a garbage collector.
+- A function that calls itself as its last step compiles to a loop, so it can't overflow the stack.
 - Most examples are between 200 and 3,000 bytes. A copy of the `cat` command is 5 kB.
 - `muru lsp` gives editors errors, types and completion.
 

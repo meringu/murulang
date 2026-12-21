@@ -2,7 +2,7 @@
 Start here | hello | Hello, colours | The smallest picture: colour from position.
 Start here | fibonacci | Fibonacci | Equations, guards and recursion.
 Start here | shapes | Shapes | Circles and boxes from distances.
-Pictures | mandelbrot | Mandelbrot set | The classic fractal, coloured smoothly.
+Pictures | mandelbrot | Mandelbrot set | Repeats z² + c, and colours each point by how fast z grows.
 Pictures | newton | Newton's fractal | Which root of z³ = 1 does each point fall into?
 Pictures | sierpinski | Sierpinski triangles | A fractal from one bitwise and.
 Pictures | voronoi | Cells | The nearest of many scattered points.
@@ -14,14 +14,14 @@ Animations | plasma | Plasma | Sums of sine waves.
 Animations | tunnel | Tunnel | Polar coordinates, flying forwards.
 Animations | spheres | Ray-marched spheres | A 3D scene with light and shadow.
 Animations | torus | Spinning torus | A 3D shape defined by its distance.
-Animations | clock | Clock | Hands, ticks and a little geometry.
+Animations | clock | Clock | Hands and ticks, drawn from angles and distances.
 Animations | ripples | Ripples | Waves that follow the pointer.
 Animations | planets | Planets | A list of planets, drawn for every frame.
 Sound | melody | Melody | A tune with notes that fade.
 Sound | bytebeat | Bytebeat | Music from a single line of whole-number arithmetic.
 Sound | drums | Drum machine | Kick, snare and hi-hat from sine waves and noise.
 Games | breakout | Breakout | A bat, a ball and a list of bricks.
-Games | snake | Snake | Eat, grow, and mind your tail.
+Games | snake | Snake | Eat to grow longer, and don't bite yourself.
 Games | flappy | Flappy | Press space, up or tap to flap.
 Games | life | Game of Life | A board of 32 rows, one bit for each cell.
 Games | lander | Moon lander | Land gently, between the flags.
@@ -31,7 +31,7 @@ Numbers | queens | Eight queens | Counting solutions with bits.
 Numbers | collatz | Collatz | The longest chain below 100,000.
 Numbers | easter | Date of Easter | Returning two values as a tuple.
 Numbers | pi | Estimating pi | A million random darts.
-Numbers | root | Square root by hand | Newton's method until it settles.
+Numbers | root | Square root by hand | Improves a guess until it stops changing.
 Text | words | Counting words | Sorting a list to find the most common words.
 Text | calculator | Calculator | A type with cases, for sums inside sums.
 To import | canvas | canvas.muru | Pictures, animations and shapes.

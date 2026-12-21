@@ -392,7 +392,15 @@ impl Tape {
                         "f64.max" | "f32.max" if y.low > x.high => alias = b,
                         _ => {}
                     }
-                    range2(o, x, y)
+                    // A square is never negative, which its two factors don't know on their own.
+                    if a == b && o == F64_MUL {
+                        square(x)
+                    } else if let (F64_SUB, Some(r)) = (o, self.remainder(&v, a, b)) {
+                        let plain = range2(o, x, y);
+                        Range::new(plain.low.max(r.low), plain.high.min(r.high))
+                    } else {
+                        range2(o, x, y)
+                    }
                 }
                 Op::Choose(c, a, b) => {
                     let test = get(c);
@@ -430,6 +438,23 @@ impl Tape {
         ops.iter_mut().for_each(|op| each_input(op, |r| *r = same[*r as usize]));
         ops.truncate(*same.last().unwrap() as usize + 1);
         (range, Tape { ops, inputs: self.inputs }.without_unused())
+    }
+
+    /// The range of `x - round(x / d) * d`, which is at most half of d however large x is. Sine and cosine start with
+    /// this, and so do shapes that repeat.
+    fn remainder(&self, v: &[Range], x: Reg, taken: Reg) -> Option<Range> {
+        let Op::Two(F64_MUL, a, b) = self.ops[taken as usize] else { return None };
+        for (turns, by) in [(a, b), (b, a)] {
+            let Op::One(F64_NEAREST, q) = self.ops[turns as usize] else { continue };
+            let Op::Two(F64_DIV, over, d) = self.ops[q as usize] else { continue };
+            let (d, by, turns) = (v[d as usize], v[by as usize], v[turns as usize]);
+            if over == x && d.single() && by.single() && (d.low - by.low).abs() < 1e-6 * d.low.abs() {
+                let slip = (d.low - by.low).abs() * turns.low.abs().max(turns.high.abs());
+                let most = d.low.abs() / 2.0 * (1.0 + 1e-12) + slip;
+                return Some(Range::new(-most, most));
+            }
+        }
+        None
     }
 
     /// `float shape(vec3 p)` in GLSL ES 3.0. Inputs after the first three are in `float knob[]`, and outside distances
@@ -521,61 +546,59 @@ fn glsl_op(code: u16, a: &str, b: &str) -> Result<String, String> {
 }
 
 /// One operation. Whole numbers are kept as `f64`, which is exact for all that `check` lets through.
-#[inline(always)]
 fn apply(code: u16, x: f64, y: f64) -> f64 {
     match code {
-        F64_ADD => return x + y,
-        F64_SUB => return x - y,
-        F64_MUL => return x * y,
-        F64_DIV => return x / y,
-        F64_MIN => return x.min(y),
-        F64_MAX => return x.max(y),
-        F64_ABS => return x.abs(),
-        F64_NEG => return -x,
-        F64_SQRT => return x.sqrt(),
-        _ => {}
+        F64_ADD => x + y,
+        F64_SUB => x - y,
+        F64_MUL => x * y,
+        F64_DIV => x / y,
+        F64_MIN => x.min(y),
+        F64_MAX => x.max(y),
+        _ => action(code)(x, y),
     }
-    let wrap = |n: i64| if op::info(code).result == ValTy::I32 { n as i32 as f64 } else { n as f64 };
-    let (i, j) = (x as i64, y as i64);
+}
+
+fn action(code: u16) -> fn(f64, f64) -> f64 {
+    let small = op::info(code).result == ValTy::I32;
+    macro_rules! wrapping {
+        ($f:ident) => {
+            if small { |x, y| (x as i64).$f(y as i64) as i32 as f64 } else { |x, y| (x as i64).$f(y as i64) as f64 }
+        };
+    }
     match op::info(code).name.split_once('.').unwrap().1 {
-        "eqz" => (x == 0.0) as i32 as f64,
-        "eq" => (x == y) as i32 as f64,
-        "ne" => (x != y) as i32 as f64,
-        "lt" | "lt_s" => (x < y) as i32 as f64,
-        "gt" | "gt_s" => (x > y) as i32 as f64,
-        "le" | "le_s" => (x <= y) as i32 as f64,
-        "ge" | "ge_s" => (x >= y) as i32 as f64,
-        "add" if whole(code) => wrap(i.wrapping_add(j)),
-        "sub" if whole(code) => wrap(i.wrapping_sub(j)),
-        "mul" if whole(code) => wrap(i.wrapping_mul(j)),
-        "div_s" => i.checked_div(j).map_or(0.0, wrap),
-        "rem_s" => i.checked_rem(j).map_or(0.0, wrap),
-        "and" => (i & j) as f64,
-        "or" => (i | j) as f64,
-        "xor" => (i ^ j) as f64,
-        "add" => x + y,
-        "sub" => x - y,
-        "mul" => x * y,
-        "div" => x / y,
-        "min" => x.min(y),
-        "max" => x.max(y),
-        "sqrt" => x.sqrt(),
-        "neg" => -x,
-        "abs" => x.abs(),
-        "copysign" => x.copysign(y),
-        "floor" => x.floor(),
-        "ceil" => x.ceil(),
-        "trunc" => x.trunc(),
-        "nearest" => x.round_ties_even(),
-        "wrap_i64" => i as i32 as f64,
-        n if n.starts_with("trunc_sat_f") => {
-            if op::info(code).result == ValTy::I32 {
-                x as i32 as f64
-            } else {
-                x as i64 as f64
-            }
-        }
-        _ => x,
+        "eqz" => |x, _| (x == 0.0) as i32 as f64,
+        "eq" => |x, y| (x == y) as i32 as f64,
+        "ne" => |x, y| (x != y) as i32 as f64,
+        "lt" | "lt_s" => |x, y| (x < y) as i32 as f64,
+        "gt" | "gt_s" => |x, y| (x > y) as i32 as f64,
+        "le" | "le_s" => |x, y| (x <= y) as i32 as f64,
+        "ge" | "ge_s" => |x, y| (x >= y) as i32 as f64,
+        "add" if whole(code) => wrapping!(wrapping_add),
+        "sub" if whole(code) => wrapping!(wrapping_sub),
+        "mul" if whole(code) => wrapping!(wrapping_mul),
+        "div_s" => |x, y| (x as i64).checked_div(y as i64).unwrap_or(0) as f64,
+        "rem_s" => |x, y| (x as i64).checked_rem(y as i64).unwrap_or(0) as f64,
+        "and" => |x, y| (x as i64 & y as i64) as f64,
+        "or" => |x, y| (x as i64 | y as i64) as f64,
+        "xor" => |x, y| (x as i64 ^ y as i64) as f64,
+        "add" => |x, y| x + y,
+        "sub" => |x, y| x - y,
+        "mul" => |x, y| x * y,
+        "div" => |x, y| x / y,
+        "min" => f64::min,
+        "max" => f64::max,
+        "sqrt" => |x, _| x.sqrt(),
+        "neg" => |x, _| -x,
+        "abs" => |x, _| x.abs(),
+        "copysign" => f64::copysign,
+        "floor" => |x, _| x.floor(),
+        "ceil" => |x, _| x.ceil(),
+        "trunc" => |x, _| x.trunc(),
+        "nearest" => |x, _| x.round_ties_even(),
+        "wrap_i64" => |x, _| x as i64 as i32 as f64,
+        n if n.starts_with("trunc_sat_f") && small => |x, _| x as i32 as f64,
+        n if n.starts_with("trunc_sat_f") => |x, _| x as i64 as f64,
+        _ => |x, _| x,
     }
 }
 
@@ -592,6 +615,7 @@ const F64_MAX: u16 = 0xa5;
 const F64_ABS: u16 = 0x99;
 const F64_NEG: u16 = 0x9a;
 const F64_SQRT: u16 = 0x9f;
+const F64_NEAREST: u16 = 0x9e;
 
 fn lanes1(code: u16, a: &[f64; LANES], to: &mut [f64; LANES]) {
     let mut each = |f: fn(f64) -> f64| to.iter_mut().zip(a).for_each(|(t, a)| *t = f(*a));
@@ -599,7 +623,10 @@ fn lanes1(code: u16, a: &[f64; LANES], to: &mut [f64; LANES]) {
         F64_ABS => each(f64::abs),
         F64_NEG => each(|x| -x),
         F64_SQRT => each(f64::sqrt),
-        _ => to.iter_mut().zip(a).for_each(|(t, a)| *t = apply(code, *a, 0.0)),
+        _ => {
+            let f = action(code);
+            to.iter_mut().zip(a).for_each(|(t, a)| *t = f(*a, 0.0));
+        }
     }
 }
 
@@ -616,9 +643,9 @@ fn lanes2(code: u16, a: &[f64; LANES], b: &[f64; LANES], to: &mut [f64; LANES]) 
         F64_SUB => zip(a, b, to, |x, y| x - y),
         F64_MUL => zip(a, b, to, |x, y| x * y),
         F64_DIV => zip(a, b, to, |x, y| x / y),
-        F64_MIN => zip(a, b, to, |x, y| if x < y { x } else { y }),
-        F64_MAX => zip(a, b, to, |x, y| if x > y { x } else { y }),
-        _ => zip(a, b, to, |x, y| apply(code, x, y)),
+        F64_MIN => zip(a, b, to, f64::min),
+        F64_MAX => zip(a, b, to, f64::max),
+        _ => zip(a, b, to, action(code)),
     }
 }
 
@@ -667,6 +694,11 @@ fn range1(code: u16, a: Range) -> Range {
         // The rest never go down as the operand goes up, apart from `abs` on one side of 0.
         _ => Range::of(&[x, y]),
     }
+}
+
+fn square(a: Range) -> Range {
+    let (x, y) = (a.low * a.low, a.high * a.high);
+    Range::new(if a.has(0.0) { 0.0 } else { x.min(y) }, x.max(y))
 }
 
 /// 1 when it is always true, 0 when it never is.
@@ -719,8 +751,15 @@ fn range2(code: u16, a: Range, b: Range) -> Range {
                 Range::new(-size.high, size.high)
             }
         }
-        // With a small mask, no more than the mask.
-        "and" if b.single() && b.low >= 0.0 => Range::new(0.0, b.low),
+        // Mostly tests, which are 0 or 1.
+        "and" if a.low >= 0.0 && b.low >= 0.0 => {
+            let both = a.low == 1.0 && b.low == 1.0 && a.single() && b.single();
+            Range::new(both as i32 as f64, a.high.min(b.high))
+        }
+        "and" if b.low >= 0.0 => Range::new(0.0, b.high),
+        "or" if a.low >= 0.0 && b.low >= 0.0 && a.high <= 1.0 && b.high <= 1.0 => {
+            Range::new(a.low.max(b.low), a.high.max(b.high))
+        }
         _ => Range::ANY,
     }
 }

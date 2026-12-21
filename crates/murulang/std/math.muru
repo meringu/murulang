@@ -42,9 +42,12 @@ export atan : f64 -> f64
 atan(x) if x < 0 = -atan_positive(-x)
 atan(x) = atan_positive(x)
 
-atan_positive(x) if x > 2.414213562373095 = pi / 2 - atan_small(1 / x)
-atan_positive(x) if x > 0.4142135623730950 = pi / 4 + atan_small((x - 1) / (x + 1))
-atan_positive(x) = atan_small(x)
+# The limit changes nothing, but lets a compiler that works with ranges know how large an angle can be.
+atan_positive(x) = max(0, min(pi / 2, atan_part(x)))
+
+atan_part(x) if x > 2.414213562373095 = pi / 2 - atan_small(1 / x)
+atan_part(x) if x > 0.4142135623730950 = pi / 4 + atan_small((x - 1) / (x + 1))
+atan_part(x) = atan_small(x)
 
 # Accurate up to tan(pi/8).
 atan_small(x) =

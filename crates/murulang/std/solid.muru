@@ -102,9 +102,11 @@ turn(a, b, degrees) =
 export around : (Vec, f64) -> Vec
 around((x, y, z), copies) =
   step = math.tau / copies
-  nearest = round(math.atan2(y, x) / step) * step
-  (cos, sin) = (math.cos(nearest), math.sin(nearest))
-  (x * cos + y * sin, y * cos - x * sin, z)
+  angle = math.atan2(y, x)
+  # The angle from the nearest copy, and the distance from the axis
+  part = angle - round(angle / step) * step
+  out = sqrt(x * x + y * y)
+  (out * math.cos(part), out * math.sin(part), z)
 
 # Copies something this many times along x, this far apart, with the row centred.
 export row_x : (Vec, f64, f64) -> Vec

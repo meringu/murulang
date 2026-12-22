@@ -53,6 +53,7 @@ pub fn compile_with(
 ) -> Result<Output, Vec<Diag>> {
     let program = parser::parse(source)?;
     let mut loader = Loader::new(files);
+    loader.trim(source);
     let (imports, errors) = loader.imports(&program, "");
     if !errors.is_empty() {
         return Err(errors);

@@ -4,7 +4,7 @@
 use crate::ir::{Body, Const, E, FnId, Func, Local, if_, let_, op1, op2, truth};
 use crate::wasm::{Instr, mem, op};
 use std::collections::HashMap;
-use std::hash::{Hash, Hasher};
+use std::hash::{BuildHasherDefault, Hash, Hasher};
 
 /// Functions up to this size are copied into their callers.
 const INLINE_SIZE: usize = 40;
@@ -107,9 +107,7 @@ impl Facts {
     }
 
     pub fn ordered(&self, e: &E) -> bool {
-        let mut any = false;
-        e.visit(&mut |e| any |= self.starts(e));
-        any
+        self.starts(e) || e.children().any(|c| self.ordered(c))
     }
 
     /// Whether this expression itself has an effect, apart from those inside it.
@@ -151,11 +149,17 @@ pub fn optimise(funcs: &mut [Func]) {
             let mut locals = std::mem::take(&mut funcs[id].locals);
             e = settle(e, &locals, &facts);
             let mut budget = MAX_SIZE.saturating_sub(e.size());
+            let before = budget;
             expand(&mut e, funcs, &inline, &mut locals, &mut budget);
-            e = settle(e, &locals, &facts);
-            if e.size() <= MAX_SIZE {
-                share(&mut e, &mut locals, &facts);
+            if budget != before {
                 e = settle(e, &locals, &facts);
+            }
+            if e.size() <= MAX_SIZE {
+                let before = locals.len();
+                share(&mut e, &mut locals, &facts);
+                if locals.len() != before {
+                    e = settle(e, &locals, &facts);
+                }
             }
             let limit = if facts.ordered[id] { INLINE_ORDERED } else { INLINE_SIZE };
             let small = e.size() <= limit || (sites[id] == 1 && funcs[id].export.is_none());
@@ -170,39 +174,45 @@ type Types = [crate::wasm::ValTy];
 
 /// Simplifies until nothing changes.
 fn settle(mut e: E, locals: &Types, facts: &Facts) -> E {
+    let mut before = fingerprint(&e);
     for _ in 0..8 {
-        let before = fingerprint(&e);
         e = simplify(e, locals, facts);
-        if fingerprint(&e) == before {
+        let after = fingerprint(&e);
+        if after == before {
             break;
         }
+        before = after;
     }
     e
 }
 
 /// A number that changes when the expression does, but for one chance in 2^64. Then it is only simplified less.
 fn fingerprint(e: &E) -> u64 {
-    struct Mix(u64);
-    impl Hasher for Mix {
-        fn finish(&self) -> u64 {
-            self.0
-        }
-        fn write(&mut self, bytes: &[u8]) {
-            bytes.iter().for_each(|b| self.write_u64(*b as u64));
-        }
-        fn write_u32(&mut self, n: u32) {
-            self.write_u64(n as u64);
-        }
-        fn write_usize(&mut self, n: usize) {
-            self.write_u64(n as u64);
-        }
-        fn write_u64(&mut self, n: u64) {
-            self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x517c_c1b7_2722_0a95);
-        }
-    }
     let mut mix = Mix(0);
     e.hash(&mut mix);
     mix.finish()
+}
+
+#[derive(Default)]
+struct Mix(u64);
+
+impl Hasher for Mix {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        bytes.iter().for_each(|b| self.write_u64(*b as u64));
+    }
+    fn write_u32(&mut self, n: u32) {
+        self.write_u64(n as u64);
+    }
+    fn write_usize(&mut self, n: usize) {
+        self.write_u64(n as u64);
+    }
+    fn write_u64(&mut self, n: u64) {
+        let mixed = (self.0.rotate_left(5) ^ n).wrapping_add(1).wrapping_mul(0x517c_c1b7_2722_0a95);
+        self.0 = mixed ^ mixed >> 32;
+    }
 }
 
 fn expand(e: &mut E, funcs: &[Func], inline: &[bool], locals: &mut Vec<crate::wasm::ValTy>, budget: &mut usize) {
@@ -235,10 +245,24 @@ fn rename(e: &mut E, base: usize) {
     e.children_mut().for_each(|c| rename(c, base));
 }
 
+/// How often a local is used: 0, 1, or 2 for more than that.
 fn uses(e: &E, l: Local) -> usize {
+    let mut n = 0;
+    count_uses(e, l, &mut n);
+    n
+}
+
+fn count_uses(e: &E, l: Local, n: &mut usize) {
     match e {
-        E::Local(x) => usize::from(*x == l),
-        _ => e.children().map(|c| uses(c, l)).sum(),
+        E::Local(x) => *n += usize::from(*x == l),
+        _ => {
+            for c in e.children() {
+                count_uses(c, l, n);
+                if *n > 1 {
+                    return;
+                }
+            }
+        }
     }
 }
 
@@ -299,6 +323,9 @@ fn simplify(mut e: E, locals: &Types, facts: &Facts) -> E {
 }
 
 fn flatten(items: Vec<E>) -> Vec<E> {
+    if !items.iter().any(|e| matches!(e, E::Multi(_))) {
+        return items;
+    }
     items
         .into_iter()
         .flat_map(|e| match e {
@@ -643,14 +670,14 @@ fn share(e: &mut E, locals: &mut Vec<crate::wasm::ValTy>, facts: &Facts) {
             }
         });
         bound.sort_unstable();
-        let mut found: HashMap<&E, (usize, bool)> = HashMap::new();
+        let mut found = Found::default();
         count(e, true, &bound, facts, &mut found);
         let best = found
-            .into_iter()
-            .filter(|(_, (n, certain))| *n > 1 && *certain)
-            .map(|(e, _)| e)
+            .into_values()
+            .filter(|(_, n, certain)| *n > 1 && *certain)
+            .map(|(e, ..)| e)
             // Ties are broken by the expression itself, so that the output doesn't depend on hashing.
-            .max_by_key(|e| (e.size(), format!("{e:?}")))
+            .max_by(|a, b| a.size().cmp(&b.size()).then_with(|| format!("{a:?}").cmp(&format!("{b:?}"))))
             .cloned();
         let Some(best) = best else { break };
         let l = locals.len();
@@ -676,41 +703,52 @@ fn share_inner(e: &mut E, locals: &mut Vec<crate::wasm::ValTy>, facts: &Facts) {
     }
 }
 
+/// Expressions by their fingerprints, with how often they occur, and whether one of these is certain to run.
+type Found<'a> = HashMap<u64, (&'a E, usize, bool), BuildHasherDefault<Mix>>;
+
 /// Counts each expression that is worth naming. Returns whether `e` has to stay where it is, because it has an effect
-/// or uses a local that is bound inside the root.
-fn count<'a>(
-    e: &'a E,
-    certain: bool,
-    bound: &[Local],
-    facts: &Facts,
-    found: &mut HashMap<&'a E, (usize, bool)>,
-) -> bool {
-    let inner = match e {
-        E::Local(l) => return bound.binary_search(l).is_ok(),
-        E::Const(_) => return false,
-        E::If(c, a, b) => {
-            let c = count(c, certain, bound, facts, found);
-            let a = count(a, false, bound, facts, found);
-            let b = count(b, false, bound, facts, found);
-            return c | a | b;
-        }
+/// or uses a local that is bound inside the root, and otherwise its fingerprint.
+fn count<'a>(e: &'a E, certain: bool, bound: &[Local], facts: &Facts, found: &mut Found<'a>) -> Option<u64> {
+    let mut mix = Mix(0);
+    match e {
+        E::Local(l) if bound.binary_search(l).is_ok() => return None,
+        E::Local(_) | E::Const(_) | E::Slot(_) => return Some(fingerprint(e)),
         E::Let(_, v, b) => {
             count(v, certain, bound, facts, found);
             count(b, certain, bound, facts, found);
-            return true;
+            return None;
         }
-        _ => e.children().fold(facts.starts(e), |inner, c| count(c, certain, bound, facts, found) | inner),
-    };
+        E::Op1(o, _) | E::Op2(o, ..) => mix.write_u64(*o as u64),
+        E::Call(f, _) => mix.write_u64(1 << 20 | (*f as u64) << 32),
+        E::If(..) => mix.write_u64(2 << 20),
+        _ => mix.write_u64(3 << 20),
+    }
+    let mut free = !facts.starts(e);
+    for (i, c) in e.children().enumerate() {
+        // The branches of an `if` might not run.
+        let certain = certain && (i == 0 || !matches!(e, E::If(..)));
+        match count(c, certain, bound, facts, found) {
+            Some(n) => mix.write_u64(n),
+            None => free = false,
+        }
+    }
+    if !free {
+        return None;
+    }
     let single = match e {
-        E::Op1(..) | E::Op2(..) => e.size() > 2,
+        E::Op1(_, a) => a.children().next().is_some(),
+        E::Op2(..) => true,
         _ => false,
     };
-    if single && !inner {
-        let entry = found.entry(e).or_insert((0, false));
-        entry.0 += 1;
-        entry.1 |= certain;
+    if single {
+        let entry = found.entry(mix.0).or_insert((e, 0, false));
+        // Another expression could have the same fingerprint.
+        if entry.1 == 0 || entry.0 == e {
+            entry.1 += 1;
+            entry.2 |= certain;
+        }
     }
-    inner
+    Some(mix.0)
 }
 
 fn replace_all(e: &mut E, what: &E, l: Local) {

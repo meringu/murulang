@@ -97,7 +97,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Diag> {
                     .help("text goes in double quotes"));
             };
             Tok::Char(byte)
-        } else if let Some(s) = SYMBOLS.iter().find(|s| src[i..].starts_with(**s)) {
+        } else if let Some(s) = SYMBOLS.iter().find(|s| s.as_bytes()[0] == c && src[i..].starts_with(**s)) {
             i += s.len();
             Tok::Sym(s)
         } else {

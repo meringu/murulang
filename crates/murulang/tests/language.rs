@@ -313,9 +313,9 @@ fn output_is_small_and_stable() {
     let source = "export fib : i32 -> i32\nfib(n) if n < 2 = n\nfib(n) = fib(n - 1) + fib(n - 2)";
     let out = compile(source, true);
     assert_eq!(out.wasm, compile(source, true).wasm);
-    assert!(out.wasm.len() <= 105, "{} bytes\n{}", out.wasm.len(), out.wat);
+    assert!(out.wasm.len() <= 105, "{} bytes\n{}", out.wasm.len(), out.wat());
     // Repeated work is named once, and unused work is gone.
     let out = compile("export f : f64 -> f64\nf(x) =\n  unused = sqrt(x)\n  x * x + x * x + 0.0 * 0.0", true);
-    assert_eq!(out.wat.matches("f64.mul").count(), 1, "{}", out.wat);
-    assert!(!out.wat.contains("sqrt"));
+    assert_eq!(out.wat().matches("f64.mul").count(), 1, "{}", out.wat());
+    assert!(!out.wat().contains("sqrt"));
 }

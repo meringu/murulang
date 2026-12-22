@@ -122,33 +122,36 @@ pub fn multi(mut parts: Vec<E>) -> E {
 }
 
 impl E {
-    pub fn children(&self) -> Vec<&E> {
-        match self {
-            E::Const(_) | E::Local(_) | E::Slot(_) => vec![],
-            E::Op1(_, a) => vec![a],
-            E::Op2(_, a, b) | E::Let(_, a, b) => vec![a, b],
-            E::If(a, b, c) => vec![a, b, c],
-            E::Call(_, v) | E::Multi(v) | E::Mem(_, _, v) => v.iter().collect(),
-        }
+    // The optimiser calls these for every part of a program many times, so they don't make lists.
+    pub fn children(&self) -> impl Iterator<Item = &E> {
+        let (few, many): ([Option<&E>; 3], &[E]) = match self {
+            E::Const(_) | E::Local(_) | E::Slot(_) => ([None; 3], &[]),
+            E::Op1(_, a) => ([Some(a), None, None], &[]),
+            E::Op2(_, a, b) | E::Let(_, a, b) => ([Some(a), Some(b), None], &[]),
+            E::If(a, b, c) => ([Some(a), Some(b), Some(c)], &[]),
+            E::Call(_, v) | E::Multi(v) | E::Mem(_, _, v) => ([None; 3], v),
+        };
+        few.into_iter().flatten().chain(many)
     }
 
-    pub fn children_mut(&mut self) -> Vec<&mut E> {
-        match self {
-            E::Const(_) | E::Local(_) | E::Slot(_) => vec![],
-            E::Op1(_, a) => vec![a],
-            E::Op2(_, a, b) | E::Let(_, a, b) => vec![a, b],
-            E::If(a, b, c) => vec![a, b, c],
-            E::Call(_, v) | E::Multi(v) | E::Mem(_, _, v) => v.iter_mut().collect(),
-        }
+    pub fn children_mut(&mut self) -> impl Iterator<Item = &mut E> {
+        let (few, many): ([Option<&mut E>; 3], &mut [E]) = match self {
+            E::Const(_) | E::Local(_) | E::Slot(_) => ([None, None, None], &mut []),
+            E::Op1(_, a) => ([Some(a), None, None], &mut []),
+            E::Op2(_, a, b) | E::Let(_, a, b) => ([Some(a), Some(b), None], &mut []),
+            E::If(a, b, c) => ([Some(a), Some(b), Some(c)], &mut []),
+            E::Call(_, v) | E::Multi(v) | E::Mem(_, _, v) => ([None, None, None], v),
+        };
+        few.into_iter().flatten().chain(many)
     }
 
     pub fn size(&self) -> usize {
-        1 + self.children().into_iter().map(E::size).sum::<usize>()
+        1 + self.children().map(E::size).sum::<usize>()
     }
 
     pub fn visit(&self, f: &mut dyn FnMut(&E)) {
         f(self);
-        self.children().into_iter().for_each(|c| c.visit(f));
+        self.children().for_each(|c| c.visit(f));
     }
 
     /// The types of the results. `results` gives those of each function.

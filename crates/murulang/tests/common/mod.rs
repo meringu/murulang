@@ -101,7 +101,7 @@ impl Runner {
             .preopened_dir(folder, "/", wasmtime_wasi::FsPerms::ReadWrite)
             .unwrap()
             .build_p1();
-        let module = Module::new(&self.0, &out.wasm).unwrap_or_else(|e| panic!("invalid module: {e:?}\n{}", out.wat));
+        let module = Module::new(&self.0, &out.wasm).unwrap_or_else(|e| panic!("invalid module: {e:?}\n{}", out.wat()));
         let mut linker = wasmtime::Linker::new(&self.0);
         wasmtime_wasi::p1::add_to_linker_sync(&mut linker, |s| s).unwrap();
         let mut store = Store::new(&self.0, wasi);
@@ -111,7 +111,7 @@ impl Runner {
         let code = match start.call(&mut store, ()) {
             Ok(()) => {
                 if let Some(memory) = instance.get_memory(&mut store, "memory") {
-                    check_memory(memory.data(&store), &out.wat);
+                    check_memory(memory.data(&store), &out.wat());
                 }
                 0
             }

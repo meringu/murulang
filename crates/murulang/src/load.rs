@@ -100,7 +100,7 @@ impl<'f> Loader<'f> {
         if !errors.is_empty() {
             return Err(say(errors));
         }
-        let (result, _) = check(&program, path, &mut self.world, &imports);
+        let (result, _) = check(&program, path, &mut self.world, &imports, false);
         let (module, _) = result.map_err(say)?;
         self.done.insert(path.to_string(), module);
         self.sources.insert(path.to_string(), source);

@@ -37,7 +37,7 @@ fn start() -> ExitCode {
         ["build", file] => build(file, &Path::new(file).with_extension("wasm")),
         ["build", file, "-o", out] | ["build", "-o", out, file] => build(file, Path::new(out)),
         ["check", file] => compile(file).map(|_| ()),
-        ["wat", file] => compile(file).map(|o| print!("{}", o.wat)),
+        ["wat", file] => compile(file).map(|o| print!("{}", o.wat())),
         ["types", file] => types(file),
         ["lsp"] | ["lsp", "--stdio"] => lsp::serve().map_err(|e| e.to_string()),
         ["help" | "--help" | "-h"] => {

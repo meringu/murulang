@@ -26,8 +26,7 @@ pub use check::BUILTINS;
 
 pub struct Output {
     pub wasm: Vec<u8>,
-    /// The same module as text.
-    pub wat: String,
+    module: wasm::Module,
     pub exports: Vec<(String, FnTy)>,
     /// What the program asks its host for: the module, the function and its type in WebAssembly.
     pub needs: Vec<Need>,
@@ -63,7 +62,7 @@ pub fn compile_with(
         loader.module("std/process", "").unwrap_or_else(|e| panic!("{e}"));
     }
     let mut world = loader.world;
-    let (root, warnings) = check::check(&program, "", &mut world, &imports).0?;
+    let (root, warnings) = check::check(&program, "", &mut world, &imports, false).0?;
     let lowered = lower::lower(&world, root).map_err(|e| vec![e])?;
     let mut funcs = lowered.funcs;
     if optimise {
@@ -85,7 +84,14 @@ pub fn compile_with(
             needs.push(need);
         }
     }
-    Ok(Output { wasm: module.encode(), wat: module.wat(), exports, needs, warnings })
+    Ok(Output { wasm: module.encode(), module, exports, needs, warnings })
+}
+
+impl Output {
+    /// The compiled module as text.
+    pub fn wat(&self) -> String {
+        self.module.wat()
+    }
 }
 
 /// The exports of a compiled module, with their types.

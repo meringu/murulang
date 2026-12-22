@@ -223,7 +223,14 @@ pub const BUILTINS: &[(&str, usize, Kind)] = &[
 pub type Checked = Result<(usize, Vec<Diag>), Vec<Diag>>;
 
 /// Adds a module to the world. Also reports warnings, and what each name in the program means, as far as that is known.
-pub fn check(program: &Program, file: &str, world: &mut World, imports: &[(String, usize)]) -> (Checked, Vec<Name>) {
+/// `names` says whether to list the names in the program with their types, for editors.
+pub fn check(
+    program: &Program,
+    file: &str,
+    world: &mut World,
+    imports: &[(String, usize)],
+    names: bool,
+) -> (Checked, Vec<Name>) {
     let base = world.fns.len();
     let mut c = Checker {
         world,
@@ -247,7 +254,7 @@ pub fn check(program: &Program, file: &str, world: &mut World, imports: &[(Strin
         errors: Vec::new(),
     };
     let result = check_program(program, &mut c);
-    let mut names = std::mem::take(&mut c.facts);
+    let mut names = if names { std::mem::take(&mut c.facts) } else { Vec::new() };
     for n in &mut names {
         n.ty = n.ty.map(&mut |t| c.solver.finish(t).unwrap_or_else(|| c.solver.resolve(t)));
     }

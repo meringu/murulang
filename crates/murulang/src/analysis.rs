@@ -72,7 +72,7 @@ pub fn analyse(source: &str, files: &dyn Fn(&str) -> Option<Vec<u8>>) -> Analysi
             (name.clone(), module.file.clone(), exports)
         })
         .collect();
-    let (result, names) = check::check(&program, "", &mut loader.world, &imports);
+    let (result, names) = check::check(&program, "", &mut loader.world, &imports, true);
     // With a declaration or module missing, further errors would mostly be about that.
     if !broken && !missing_module {
         match result {

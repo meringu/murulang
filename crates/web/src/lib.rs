@@ -82,7 +82,7 @@ pub unsafe extern "C" fn compile(ptr: *mut u8, n: usize) -> *mut u8 {
                 diagnostics(&source, &o.warnings),
                 exports.join(","),
                 needs.join(","),
-                quote(&o.wat),
+                quote(&o.wat()),
             );
             (json, o.wasm)
         }

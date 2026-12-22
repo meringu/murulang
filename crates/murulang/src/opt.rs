@@ -4,6 +4,7 @@
 use crate::ir::{Body, Const, E, FnId, Func, Local, if_, let_, op1, op2, truth};
 use crate::wasm::{Instr, mem, op};
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 
 /// Functions up to this size are copied into their callers.
 const INLINE_SIZE: usize = 40;
@@ -127,7 +128,7 @@ impl Facts {
             // Either side might not run.
             E::If(c, ..) => self.reaches(c, l).or(Some(false)),
             _ => {
-                let inside = e.children().into_iter().find_map(|c| self.reaches(c, l));
+                let inside = e.children().find_map(|c| self.reaches(c, l));
                 inside.or(self.starts(e).then_some(false))
             }
         }
@@ -170,13 +171,38 @@ type Types = [crate::wasm::ValTy];
 /// Simplifies until nothing changes.
 fn settle(mut e: E, locals: &Types, facts: &Facts) -> E {
     for _ in 0..8 {
-        let before = e.clone();
+        let before = fingerprint(&e);
         e = simplify(e, locals, facts);
-        if e == before {
+        if fingerprint(&e) == before {
             break;
         }
     }
     e
+}
+
+/// A number that changes when the expression does, but for one chance in 2^64. Then it is only simplified less.
+fn fingerprint(e: &E) -> u64 {
+    struct Mix(u64);
+    impl Hasher for Mix {
+        fn finish(&self) -> u64 {
+            self.0
+        }
+        fn write(&mut self, bytes: &[u8]) {
+            bytes.iter().for_each(|b| self.write_u64(*b as u64));
+        }
+        fn write_u32(&mut self, n: u32) {
+            self.write_u64(n as u64);
+        }
+        fn write_usize(&mut self, n: usize) {
+            self.write_u64(n as u64);
+        }
+        fn write_u64(&mut self, n: u64) {
+            self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+    }
+    let mut mix = Mix(0);
+    e.hash(&mut mix);
+    mix.finish()
 }
 
 fn expand(e: &mut E, funcs: &[Func], inline: &[bool], locals: &mut Vec<crate::wasm::ValTy>, budget: &mut usize) {
@@ -206,13 +232,13 @@ fn rename(e: &mut E, base: usize) {
         E::Let(ls, ..) => ls.iter_mut().for_each(|l| *l += base),
         _ => {}
     }
-    e.children_mut().into_iter().for_each(|c| rename(c, base));
+    e.children_mut().for_each(|c| rename(c, base));
 }
 
 fn uses(e: &E, l: Local) -> usize {
     match e {
         E::Local(x) => usize::from(*x == l),
-        _ => e.children().into_iter().map(|c| uses(c, l)).sum(),
+        _ => e.children().map(|c| uses(c, l)).sum(),
     }
 }
 
@@ -221,7 +247,7 @@ fn replace(e: &mut E, l: Local, with: &E) {
         *e = with.clone();
         return;
     }
-    e.children_mut().into_iter().for_each(|c| replace(c, l, with));
+    e.children_mut().for_each(|c| replace(c, l, with));
 }
 
 /// Whether the value is known to be 0 or 1.
@@ -646,7 +672,7 @@ fn share_inner(e: &mut E, locals: &mut Vec<crate::wasm::ValTy>, facts: &Facts) {
             share_inner(v, locals, facts);
             share(b, locals, facts);
         }
-        _ => e.children_mut().into_iter().for_each(|c| share_inner(c, locals, facts)),
+        _ => e.children_mut().for_each(|c| share_inner(c, locals, facts)),
     }
 }
 
@@ -673,7 +699,7 @@ fn count<'a>(
             count(b, certain, bound, facts, found);
             return true;
         }
-        _ => e.children().into_iter().fold(facts.starts(e), |inner, c| count(c, certain, bound, facts, found) | inner),
+        _ => e.children().fold(facts.starts(e), |inner, c| count(c, certain, bound, facts, found) | inner),
     };
     let single = match e {
         E::Op1(..) | E::Op2(..) => e.size() > 2,
@@ -692,5 +718,5 @@ fn replace_all(e: &mut E, what: &E, l: Local) {
         *e = E::Local(l);
         return;
     }
-    e.children_mut().into_iter().for_each(|c| replace_all(c, what, l));
+    e.children_mut().for_each(|c| replace_all(c, what, l));
 }

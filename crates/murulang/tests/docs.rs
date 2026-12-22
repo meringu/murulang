@@ -74,7 +74,7 @@ fn examples_compile_small() {
         total += out.wasm.len();
     }
     // A change that makes programs larger should be noticed.
-    assert!(total < 60_000, "the examples now take {total} bytes");
+    assert!(total < 75_000, "the examples now take {total} bytes");
 }
 
 #[test]

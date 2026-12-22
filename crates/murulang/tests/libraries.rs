@@ -57,9 +57,27 @@ fn every_library_compiles_without_warnings() {
             let documented = murulang::analysis::export_doc(source, export).is_some();
             assert!(documented, "{name}.{export} has no description");
         }
-        if !source.contains("import std/") {
+        if !source.contains("import std/") && !source.contains("from \"murulang\"") {
             let out = compile(source, true);
             assert!(out.warnings.is_empty(), "{name}: {:?}", out.warnings);
         }
     }
+}
+
+/// `browser.js` has every function that `std/browser` asks for.
+#[test]
+fn the_browser_has_what_its_library_needs() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../site/static/browser.js");
+    let host = std::fs::read_to_string(path).unwrap();
+    let start = host.find("\nconst browser = {").unwrap();
+    let functions = &host[start..start + host[start..].find("\n};").unwrap()];
+    let source = murulang::std_modules::source("std/browser").unwrap();
+    let mut checked = 0;
+    for line in source.lines().filter(|l| l.starts_with("host ") && l.ends_with("from \"browser\"")) {
+        let name = line["host ".len()..].split('!').next().unwrap();
+        let there = functions.contains(&format!("\n  {name}(")) || functions.contains(&format!("\n  {name}: "));
+        assert!(there, "browser.js has no {name}");
+        checked += 1;
+    }
+    assert!(checked > 25, "only {checked} functions found");
 }

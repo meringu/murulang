@@ -1,9 +1,9 @@
 # `sound` is called for every sample, with the time in seconds.
 # Its result is the position of the loudspeaker, from -1 to 1.
-import "sound.muru"
+import std/browser
 import std/math
 
-main! = sound.play!(melody)
+main! = browser.play!(melody)
 
 melody(t) =
   beat = t * 4

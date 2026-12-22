@@ -294,10 +294,10 @@ fn libraries(root: &Path) -> String {
     for (name, params, doc) in BUILTIN_DOCS {
         out += &format!("| `{name}({params})` | {doc} |\n");
     }
-    out += "\n## The playground's files\n\nThe [playground](/) has these files too. They are examples of libraries: open one to read it, or copy it next to a program of your own.\n";
+    out += "\n## The playground's files\n\nThe examples in the [playground](/) import these files. They aren't a part of Murulang: they are programs in Murulang, made with the libraries above. Open one in the playground to read it, and copy it next to a program of your own to use it.\n";
     let folder = root.join("examples");
     let files = |name: &str| fs::read(folder.join(name)).ok();
-    for name in ["canvas", "sound", "game", "color", "noise", "vec"] {
+    for name in ["canvas", "game", "color", "noise", "vec"] {
         let source = fs::read_to_string(folder.join(format!("{name}.muru"))).unwrap();
         out += &library(&format!("{name}.muru"), name, &source, &files);
     }

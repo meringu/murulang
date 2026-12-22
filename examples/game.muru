@@ -1,20 +1,45 @@
-# Games in the playground: a state, how it changes, and what it looks like.
-
-# The playground keeps the state between frames, whatever its type is.
-host run! : (s, (s, i32, i32) ->! s) -> () from "game"
+# Games: a state, a function that gives the next one 60 times a second, and one that draws it. Made with `std/browser`.
+import std/browser
 
 # Starts a game. `step` gives the next state, 60 times a second, from the last one and the keys that are down.
 # `draw!` shows a state.
 export play! : (s, (s, i32) -> s, s ->! ()) -> ()
-play!(start, step, draw!) = run!(start, (state, keys, times) => frame!(step, draw!, state, keys, times))
+play!(start, step, draw!) =
+  browser.capture_keys!
+  browser.run!((start, (0, 0), (0, 0)), (game, event) => next!(game, event, step, draw!))
 
-frame! : ((s, i32) -> s, s ->! (), s, i32, i32) -> s
-frame!(step, draw!, state, _, 0) =
-  draw!(state)
-  state
-frame!(step, draw!, state, keys, times) = frame!(step, draw!, step(state, keys), keys, times - 1)
+# The state of the game; the keys that are down, and those pressed since the last step; the time of the last frame, and how
+# many steps are still to take, which can be a part of one.
+next! : ((s, (i32, i32), (f64, f64)), browser.Event, (s, i32) -> s, s ->! ()) -> (s, (i32, i32), (f64, f64))
+next!((state, (down, pressed), (last, owed)), browser.Frame(time), step, draw!) =
+  all = owed + max(0, time - last) * 60
+  steps = i32(all)
+  after = take(state, down | pressed, steps, step)
+  draw!(after)
+  # A quick press counts for the next step, even if the key is up again by then.
+  (after, (down, if steps > 0 then 0 else pressed), (time, all - f64(steps)))
+next!((state, (down, pressed), times), event, _, _) =
+  match event
+    browser.KeyDown(name) -> (state, (down | key(name), pressed | key(name)), times)
+    browser.KeyUp(name) -> (state, (down & (key(name) ^ -1), pressed), times)
+    browser.PointerDown(_, _) -> (state, (down | space, pressed | space), times)
+    browser.PointerUp(_, _) -> (state, (down & (space ^ -1), pressed), times)
+    _ -> (state, (down, pressed), times)
+
+take : (s, i32, i32, (s, i32) -> s) -> s
+take(state, _, 0, _) = state
+take(state, keys, steps, step) = take(step(state, keys), keys, steps - 1, step)
 
 # Keys are the bits of one number.
+key : bytes -> i32
+key(name) =
+  match name
+    "ArrowLeft" | "KeyA" -> left
+    "ArrowRight" | "KeyD" -> right
+    "ArrowUp" | "KeyW" -> up
+    "ArrowDown" | "KeyS" -> down
+    "Space" -> space
+    _ -> 0
 
 # Left, or A
 export left : i32

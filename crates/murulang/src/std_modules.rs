@@ -2,6 +2,7 @@
 
 /// Each library's name, after `std/`.
 pub const ALL: &[(&str, &str)] = &[
+    ("browser", include_str!("../std/browser.muru")),
     ("bytes", include_str!("../std/bytes.muru")),
     ("file", include_str!("../std/file.muru")),
     ("io", include_str!("../std/io.muru")),

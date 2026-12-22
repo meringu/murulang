@@ -1673,6 +1673,7 @@ impl<'a> Lower<'_, 'a> {
             "load_byte" => mem::LOAD_BYTE,
             "store" => mem::store(ValTy::I32),
             "store64" => mem::store(ValTy::I64),
+            "store_float" => mem::store(ValTy::F32),
             "store_byte" => mem::STORE_BYTE,
             "copy" => mem::COPY,
             "pages" => mem::SIZE,

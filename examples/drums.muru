@@ -1,9 +1,9 @@
 # A pattern is a number: each of its 16 bits is one step of the bar.
-import "sound.muru"
+import std/browser
 import std/math
 import "noise.muru"
 
-main! = sound.play!(drums)
+main! = browser.play!(drums)
 
 drums(t) =
   step = i32(t * 8) & 15

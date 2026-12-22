@@ -74,7 +74,7 @@ test('every example works', async (t) => {
     assert.equal(await page.textContent('#problems'), '', id);
     const source = await page.inputValue('#source');
     if (/import "canvas.muru"/.test(source)) await until(`${id} draws`, async () => (await colors(page.locator('#picture'))) > 1);
-    else if (await page.isHidden('#sound') && !['canvas', 'sound', 'game', 'color', 'noise', 'vec'].includes(id)) {
+    else if (await page.isHidden('#sound') && !['canvas', 'game', 'color', 'noise', 'vec'].includes(id)) {
       await until(`${id} has a value`, async () => /\d/.test(await page.textContent('#output')));
     }
     assert.ok(await page.isHidden('#stopped'), id);
@@ -194,6 +194,56 @@ draw!(places) =
   assert.equal(await page.textContent('#pause'), 'Pause');
 });
 
+test('programs run on a page of their own', async (t) => {
+  const page = await open(t, '/404.html');
+  const module = await page.evaluate(async () => {
+    const { compile } = await import('/compiler.js');
+    const { ok, wasm } = await compile(`import std/browser
+import std/bytes
+import std/io
+
+main! =
+  browser.capture_keys!
+  browser.resize!(40, 20)
+  browser.font!(10, "monospace")
+  io.print!(bytes.from_int(i64(browser.width!)) ++ (if browser.text_width!("wide") > browser.text_width!("w") then " ok" else " no"))
+  browser.run!([""], next!)
+
+next! : ([bytes], browser.Event) -> [bytes]
+next!(names, browser.KeyDown(name)) = names ++ [name]
+next!(names, browser.PointerDown(x, _)) = names ++ [bytes.from_int(i64(x))]
+next!(names, browser.Frame(_)) =
+  browser.pixels!(4, 2, (1, 0, 0), (x, _, (r, _, _)) => if x < 0.5 then (r, 0, 0) else (0, 0, 1))
+  browser.save!
+  browser.translate!(20, 10)
+  browser.scale!(2, 2)
+  browser.color!((0, 1, 0))
+  browser.fill_rect!(-1, -1, 2, 2)
+  browser.restore!
+  if len(names) > 2 then io.print!(names[1] ++ names[2]) else ()
+  if len(names) > 2 then [""] else names
+next!(names, _) = names
+`);
+    if (!ok) throw new Error('it should compile');
+    const { Player } = await import('/browser.js');
+    const canvas = document.createElement('canvas');
+    canvas.id = 'mine';
+    document.body.prepend(canvas);
+    window.printed = '';
+    const player = new Player(canvas);
+    player.onprint = (parts) => (window.printed += parts.map((p) => p[1]).join(''));
+    const { running, keys, sound, code } = await player.start(await WebAssembly.compile(wasm));
+    return { running, keys, sound, code, size: [canvas.width, canvas.height] };
+  });
+  assert.deepEqual(module, { running: true, keys: true, sound: undefined, code: 0, size: [40, 20] });
+  const at = (x, y) => page.locator('#mine').evaluate((c, [x, y]) => [...c.getContext('2d').getImageData(x, y, 1, 1).data], [x, y]);
+  assert.deepEqual([await at(2, 2), await at(37, 17), await at(20, 10)], [[255, 0, 0, 255], [0, 0, 255, 255], [0, 255, 0, 255]]);
+  await page.click('#mine', { position: { x: 10, y: 5 } });
+  await page.focus('#mine');
+  await page.keyboard.press('ArrowUp');
+  await until('it hears both', () => page.evaluate(() => /^40 ok\d+ArrowUp$/.test(window.printed)));
+});
+
 test('sound plays, and changes while it plays', async (t) => {
   const page = await open(t, '/#melody');
   await compiled(page);
@@ -206,7 +256,7 @@ test('sound plays, and changes while it plays', async (t) => {
       return data.some((v) => v);
     });
   await until('a wave shows', loud);
-  await write(page, 'import "sound.muru"\n\nmain! = sound.play!(_ => 0)\n');
+  await write(page, 'import std/browser\n\nmain! = browser.play!(_ => 0)\n');
   await until('it is silent', async () => !(await loud()));
   assert.equal(await page.textContent('#listen'), 'Stop sound');
   await write(page, 'main = 1\n');
@@ -282,6 +332,11 @@ test('every link leads somewhere', async (t) => {
   for (const link of links) {
     const [path] = link.split('#');
     if (pages.has(path)) continue;
+    if (path.endsWith('.js')) {
+      assert.equal((await fetch(url + path)).status, 200, link);
+      pages.set(path, []);
+      continue;
+    }
     const response = await page.goto(url + path);
     assert.equal(response.status(), 200, link);
     pages.set(path, await page.$$eval('[id]', (all) => all.map((e) => e.id)));

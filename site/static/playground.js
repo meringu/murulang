@@ -1,21 +1,20 @@
+import { Lane, Player } from './browser.js';
 import { examples } from './compiler.js';
 import { Editor } from './editor.js';
 import { decode, encode } from './link.js';
-import { Pool, Screen, Speaker, cores, flatten, prepare, shown } from './runner.js';
+import { flatten, prepare, shown } from './runner.js';
 
 const $ = (id) => document.getElementById(id);
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
 
 const editor = new Editor($('editor'));
-const pictures = new Pool(cores());
-const programs = new Pool(1);
-const sounds = new Pool(1);
-const screen = new Screen($('picture'), pictures, programs);
-const speaker = new Speaker(sounds);
+const player = new Player($('picture'));
+/** Calls single functions */
+const calls = new Lane('/worker.js');
 
 let program;
-/** What it asked for when it started */
-let did = {};
+/** What it does, as `player.start` says */
+let info = {};
 let turn = 0;
 
 function element(tag, text = '', attributes = {}) {
@@ -48,7 +47,7 @@ async function showMain(main) {
   }
   const mine = program;
   try {
-    const r = await programs.ask(0, { job: 'call', name: 'main', args: [], type: main.result });
+    const r = await calls.ask({ job: 'call', name: 'main', args: [], type: main.result });
     out.textContent = r.text;
     took.textContent = `${main.type}, ${time(r.took)}`;
     if (mine === program) $('announce').textContent = `main is ${out.textContent}`;
@@ -95,7 +94,7 @@ function showCall(f) {
       args.push(type === 'bool' ? Number(text === 'true') : type === 'i64' ? BigInt(text) : Number(text));
     }
     try {
-      const r = await programs.ask(0, { job: 'call', name: f.name, args, type: f.result });
+      const r = await calls.ask({ job: 'call', name: f.name, args, type: f.result });
       out.textContent = `${r.text}  (${time(r.took)})`;
     } catch (error) {
       if (error.message !== 'replaced') out.textContent = error.message;
@@ -105,39 +104,20 @@ function showCall(f) {
   $('values').append(form);
 }
 
-// Keys for games: the playground turns them into bits.
+// Buttons for the keys, where there is no keyboard
 
-const KEYS = { ArrowLeft: 1, ArrowRight: 2, ArrowUp: 4, ArrowDown: 8, ' ': 16, a: 1, d: 2, w: 4, s: 8 };
-const picture = $('picture');
-let held = 0;
-for (const [type, down] of [['keydown', true], ['keyup', false]]) {
-  picture.addEventListener(type, (e) => {
-    const bit = KEYS[e.key.length === 1 ? e.key.toLowerCase() : e.key];
-    if (!bit || did.live !== 'game' || e.ctrlKey || e.metaKey || e.altKey) return;
-    e.preventDefault();
-    held = down ? held | bit : held & ~bit;
-    if (!e.repeat) screen.press(bit, down);
-  });
-}
-// Keys that go up elsewhere aren't heard here.
-picture.addEventListener('blur', () => {
-  screen.press(held, false);
-  held = 0;
-});
-picture.addEventListener('pointerdown', () => screen.press(16, true));
-for (const type of ['pointerup', 'pointercancel', 'pointerleave']) picture.addEventListener(type, () => screen.press(16, false));
-for (const [label, text, bit] of [['Left', '←', 1], ['Right', '→', 2], ['Up', '↑', 4], ['Down', '↓', 8], ['Space', 'Space', 16]]) {
+for (const [label, text, code] of [['Left', '←', 'ArrowLeft'], ['Right', '→', 'ArrowRight'], ['Up', '↑', 'ArrowUp'], ['Down', '↓', 'ArrowDown'], ['Space', 'Space', 'Space']]) {
   const b = element('button', text, { type: 'button', 'aria-label': label });
   b.addEventListener('pointerdown', (e) => {
     b.setPointerCapture(e.pointerId);
-    screen.press(bit, true);
+    player.key(code, true);
   });
-  for (const type of ['pointerup', 'pointercancel']) b.addEventListener(type, () => screen.press(bit, false));
+  for (const type of ['pointerup', 'pointercancel']) b.addEventListener(type, () => player.key(code, false));
   // From a keyboard, a button is a single press.
   b.addEventListener('click', (e) => {
     if (e.detail === 0) {
-      screen.press(bit, true);
-      screen.press(bit, false);
+      player.key(code, true);
+      player.key(code, false);
     }
   });
   b.addEventListener('contextmenu', (e) => e.preventDefault());
@@ -146,69 +126,46 @@ for (const [label, text, bit] of [['Left', '←', 1], ['Right', '→', 2], ['Up'
 
 // Running
 
+const SIZE = { width: 1024, height: 1024 };
+
 function showPause() {
-  $('pause').textContent = screen.playing ? 'Pause' : 'Play';
+  $('pause').textContent = player.playing ? 'Pause' : 'Play';
 }
 
-function draw(options) {
-  const moving = Boolean(did.live || did.picture?.moving);
-  $('rate').textContent = '';
-  screen.show(did, { play: !calm.matches, ...options });
-  $('pause').hidden = !moving;
-  $('restart').hidden = !moving;
-  $('keys').hidden = did.live !== 'game';
-  $('hint').hidden = did.live !== 'game';
-  showPause();
+function showListen() {
+  $('listen').textContent = player.listening ? 'Stop sound' : 'Play sound';
 }
 
-programs.onprint = (parts) => {
+player.onprint = (parts) => {
   $('console').hidden = false;
   $('console').append(...parts.map(([stream, text]) => (stream === 2 ? element('span', text, { class: 'error' }) : text)));
 };
 
-/** Runs `main!`, which prints, draws, or says what to do next. */
-async function start({ keep, play }) {
+/** Runs `main!`, which prints, draws, or goes on for as long as it is shown. */
+async function start({ keep = false, play = !calm.matches } = {}) {
   const mine = program;
-  let next;
-  try {
-    next = await programs.ask(0, { job: 'start', module: mine.module, size: 1024 });
-  } catch (e) {
-    if (e.message !== 'replaced' && mine === program) stop(e.message);
-    next = {};
-  }
+  const paused = keep && info.running && !player.playing && $('stopped').hidden;
+  $('rate').textContent = '';
+  const next = await player.start(mine.module, { keep, play: play && !paused, ...SIZE });
   if (mine !== program) return;
-  const paused = keep && !screen.playing && (did.live || did.picture?.moving) && $('stopped').hidden;
-  did = next;
-  const drawn = Boolean(did.picture || did.live || did.image);
-  $('stage').hidden = !drawn;
-  if (did.picture) pictures.load(mine.module);
-  if (drawn) draw({ keep, play, ...(paused && { play: false }) });
-  else screen.pause();
-
-  const heard = did.sound !== undefined;
-  $('sound').hidden = !heard;
-  if (heard) {
-    sounds.load(mine.module);
-    speaker.index = did.sound;
-  }
-  if ((!keep || !heard) && speaker.playing) {
-    speaker.stop();
-    $('listen').textContent = 'Play sound';
-  }
-  if (did.code) $('values').append(element('p', `The program ended with status ${did.code}.`));
+  info = next ?? {};
+  $('stage').hidden = !info.drawn && !info.running;
+  $('pause').hidden = $('restart').hidden = !info.running;
+  $('keys').hidden = $('hint').hidden = !info.keys;
+  $('sound').hidden = info.sound === undefined;
+  showPause();
+  showListen();
+  if (info.code) $('values').append(element('p', `The program ended with status ${info.code}.`));
   if (!$('console').hidden) $('announce').textContent = $('console').textContent.slice(0, 200);
 }
 
-screen.onrate = (rate, size) => {
-  $('rate').textContent = `${rate} frames a second, ${size} × ${size}`;
+player.onrate = (rate) => {
+  $('rate').textContent = `${rate} frames a second`;
 };
-screen.onerror = (message) => {
+player.onerror = (message) => {
   stop(message);
   showPause();
-};
-speaker.onerror = (message) => {
-  stop(message);
-  $('listen').textContent = 'Play sound';
+  showListen();
 };
 
 async function run({ fresh = false } = {}) {
@@ -246,14 +203,13 @@ async function run({ fresh = false } = {}) {
     const [host, name] = next.missing;
     $('values').append(element('p', `This program needs “${name}” from “${host}”, which the playground doesn’t have.`));
   }
-  programs.load(next.module);
+  calls.load(next.module);
   if (next.command && !next.missing) {
     start({ keep: !fresh });
   } else {
-    did = {};
-    screen.pause();
-    speaker.stop();
-    $('listen').textContent = 'Play sound';
+    info = {};
+    player.stop();
+    showListen();
     $('sound').hidden = true;
     $('stage').hidden = true;
     if (next.main) showMain(next.main);
@@ -263,32 +219,44 @@ async function run({ fresh = false } = {}) {
 }
 
 $('pause').addEventListener('click', () => {
-  if (screen.playing) {
-    screen.pause();
+  if (player.playing) {
+    player.pause();
   } else {
     stop('');
-    screen.resume();
+    player.resume();
   }
   showPause();
 });
 $('restart').addEventListener('click', () => {
   stop('');
-  start({ keep: false, play: true });
+  start({ play: true });
 });
 
+/** Draws the sound that plays. */
+function wave() {
+  const canvas = $('wave');
+  const { width, height } = canvas;
+  const pen = canvas.getContext('2d');
+  const samples = new Float32Array(1024);
+  if (player.listening) player.sound.getFloatTimeDomainData(samples);
+  pen.clearRect(0, 0, width, height);
+  pen.strokeStyle = getComputedStyle(canvas).color;
+  pen.lineWidth = 2;
+  pen.beginPath();
+  samples.forEach((v, i) => pen.lineTo((i / samples.length) * width, height / 2 - (v * height) / 2.1));
+  pen.stroke();
+  if (player.listening) requestAnimationFrame(wave);
+}
+
 $('listen').addEventListener('click', async () => {
-  if (speaker.playing) {
-    speaker.stop();
+  if (player.listening) {
+    player.silence();
   } else {
     stop('');
-    await speaker.start();
-    const wave = () => {
-      speaker.wave($('wave'), getComputedStyle($('wave')).color);
-      if (speaker.playing) requestAnimationFrame(wave);
-    };
+    await player.listen();
     wave();
   }
-  $('listen').textContent = speaker.playing ? 'Stop sound' : 'Play sound';
+  showListen();
 });
 
 // Editing

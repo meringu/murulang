@@ -331,8 +331,9 @@ there it can only warn.
 
 ## Pictures
 
-The playground has a file called `canvas.muru`, with functions that draw. `canvas.picture!` wants a function that takes
-a position and gives a colour, and calls it once for every point. `x` goes from 0 at the left to 1 at the right, and `y`
+The library `std/browser` draws on a web page. The playground also has a file called `canvas.muru`, written in Murulang
+with `std/browser`, which makes pictures shorter to write. You can open it and read it like the other examples.
+`canvas.picture!` wants a function that takes a position and gives a colour, and calls it once for every point. `x` goes from 0 at the left to 1 at the right, and `y`
 from 0 at the top to 1 at the bottom. The colour is red, green and blue, each from 0 to 1.
 
 ```muru live

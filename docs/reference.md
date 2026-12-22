@@ -371,8 +371,9 @@ calls to it may be shared or left out.
 
 Results can be numbers, bools, tuples of them, and values of a type that is a small letter.
 
-`main!` programs use the functions of [WASI](https://wasi.dev) through the libraries, so that any WASI host can run
-them. [Using it from JavaScript](/javascript.html#what-a-program-asks-for) shows how to be one.
+Two hosts have libraries. `std/browser` uses the functions of [`browser.js`](/javascript.html#drawing-games-and-sound), for
+programs on a web page. The libraries for files, printing, time and random numbers use [WASI](https://wasi.dev), so that any
+WASI host can run a command. [Using it from JavaScript](/javascript.html#what-a-program-asks-for) shows how to be one.
 
 ## Memory
 

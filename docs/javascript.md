@@ -51,36 +51,37 @@ new TextDecoder().decode(new Uint8Array(instance.exports.memory.buffer, at, leng
 
 Functions that take text, lists or other functions, or that give lists, can't be called from outside the program.
 
-## Drawing on a canvas
+## Drawing, games and sound
 
-A function that gives the colour of a point is enough for a picture. Export one that gives the colour as a single
-number:
+Programs that use [`std/browser`](/libraries.html#std-browser) need [`browser.js`](/browser.js) on the page. It is one file
+without dependencies. Copy it next to your module:
 
-```muru
-import "color.muru"
+```html
+<canvas width="512" height="512"></canvas>
+<script type="module">
+  import { Player } from './browser.js';
 
-export pixel : (f64, f64) -> i32
-pixel(x, y) = color.pack((x, y, 0.5))
+  const player = new Player(document.querySelector('canvas'));
+  await player.start(await WebAssembly.compileStreaming(fetch('game.wasm')));
+</script>
 ```
 
-A few lines of JavaScript put it on a canvas:
+The playground is made with the same file. The program runs in a worker, so your page keeps responding while it calculates.
 
-```js
-const size = 512;
-const pixels = new Uint32Array(size * size);
-for (let i = 0; i < pixels.length; i++) {
-  const c = pixel((i % size) / size, Math.floor(i / size) / size); // 0xRRGGBB
-  pixels[i] = 0xff000000 | (c & 255) << 16 | c & 0xff00 | c >> 16 & 255;
-}
-const image = new ImageData(new Uint8ClampedArray(pixels.buffer), size);
-canvas.getContext('2d').putImageData(image, 0, 0);
-```
+| | |
+|---|---|
+| `await player.start(module)` | runs `main!`; gives an object that says whether the program is `running`, has `drawn`, wants `keys`, or offers a `sound` |
+| `player.pause()`, `player.resume()` | stop and continue the frames |
+| `player.listen()`, `player.silence()` | play and stop the sound that the program offers; browsers allow it only after a click or a key |
+| `player.key('ArrowLeft', true)` | a key goes down, or with `false` up, for buttons on your page |
+| `player.stop()` | ends the program |
+| `player.onprint = (parts) => ...` | gets what the program prints, as pairs of 1 (or 2 for errors) and a text; without it, that goes to the console |
+| `player.onerror = (message) => ...` | gets a sentence that says what went wrong |
 
-Each tuple that reaches JavaScript becomes a new array, and one for every point is slow. That is why `color.pack` turns
-three parts into one number. `color.muru` is one of the [playground's files](/libraries.html#color-muru).
+A step that takes more than 5 seconds is stopped. `new Player(canvas, { limit: 0 })` never stops one.
 
-A pure function depends on nothing but its arguments, so you can split a picture between Web Workers. Give each worker
-some of the rows.
+`std/browser` has no functions yet for the rest of the page, such as its text and buttons, or for loading data. Give your
+program functions of your own for that, as described next.
 
 ## What a program asks for
 
@@ -112,11 +113,8 @@ const { exports } = instance;
 exports._start();
 ```
 
-The playground is such a host. Its [worker](https://github.com/meringu/murulang/blob/main/site/static/worker.js) has the
-functions for `canvas.muru`, `sound.muru` and `game.muru`, and you can copy what you need.
-
-The libraries for files, printing and time use [WASI](https://wasi.dev), under the name `wasi_snapshot_preview1`.
-Node.js has it built in, and the worker above has the part that printing needs.
+The libraries for files, printing and time use [WASI](https://wasi.dev), under the name `wasi_snapshot_preview1`. Node.js
+has it built in. `browser.js` has the parts for printing, time and random numbers.
 
 ## When something goes wrong
 

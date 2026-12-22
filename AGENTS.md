@@ -9,7 +9,7 @@ murulang.henare.dev. `docs/reference.md` defines the language; `docs/internals.m
 | `crates/murulang/std` | the libraries, in Murulang; comments above exports are their documentation. `prelude` manages memory, `wasi` is only for the others |
 | `crates/muru` | command line and language server |
 | `crates/web` | the compiler for the browser |
-| `examples` | programs for the playground, and the files it can import (`canvas`, `sound`, `game`, ...), whose host is `site/static/worker.js` |
+| `examples` | programs for the playground, and the files it can import (`canvas`, `game`, ...), written with `std/browser` |
 | `crates/site` | turns `docs/`, `examples/` and `site/` into `dist/` |
 | `editors` | VS Code extension, Vim files |
 | `bench` | `node bench/run.mjs` after `cargo build --release -p muru` |
@@ -25,6 +25,8 @@ murulang.henare.dev. `docs/reference.md` defines the language; `docs/internals.m
 - The optimiser must not change results; `tests/optimiser.rs` compares random programs with and without it. Programs
   must give back all memory; `tests/heap.rs` checks random ones, and every test that runs a command checks it too.
 - MuruOS (github.com/meringu/MuruOS) builds its commands with the compiler as a library, at a fixed commit.
+- Two hosts are built in: WASI, and the browser. `site/static/browser.js` is the host of `std/browser` and works on any page;
+  nothing in it or in `std` may be made for the playground. What only examples need is Murulang in `examples`.
 - The website has no dependencies and no build step for its JavaScript. Browser features must be Baseline Widely available.
 
 ## Writing

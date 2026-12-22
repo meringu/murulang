@@ -35,7 +35,6 @@ Numbers | root | Square root by hand | Improves a guess until it stops changing.
 Text | words | Counting words | Sorting a list to find the most common words.
 Text | calculator | Calculator | A type with cases, for sums inside sums.
 To import | canvas | canvas.muru | Pictures, animations and shapes.
-To import | sound | sound.muru | Playing a function as sound.
 To import | game | game.muru | Running a game, and reading its keys.
 To import | color | color.muru | Hues, mixing and packing.
 To import | noise | noise.muru | Random numbers and smooth noise.

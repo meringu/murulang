@@ -9,13 +9,15 @@ sent to a server.
 | `main!` | what it does: text it prints, a picture, a sound, a game |
 | other exported functions | a form to call each with your own arguments |
 
-`main!` can use all of the [libraries](/libraries.html), and six files that only the playground has. They are in the
-example menu under "To import", and you can read how they work.
+`main!` can use all of the [libraries](/libraries.html). `std/browser` has the functions for drawing, keys, the pointer and
+sound, and works the same on [your own page](/javascript.html#drawing-games-and-sound).
+
+The examples here also import five files that aren't a part of Murulang. They are ordinary programs in Murulang. Open them
+in the example menu under "To import" to read them, and copy them to use them elsewhere.
 
 | File | For |
 |---|---|
 | `canvas.muru` | pictures, animations and shapes |
-| `sound.muru` | sound |
 | `game.muru` | games |
 | `color.muru`, `noise.muru`, `vec.muru` | working out colours, random numbers, and points in space |
 
@@ -109,18 +111,42 @@ draw!(time) =
 
 ## Sound
 
-`sound.play!` takes a function that gives the position of the loudspeaker, from -1 to 1, at a time in seconds. The
+`browser.play!` takes a function that gives the position of the loudspeaker, from -1 to 1, at a time in seconds. The
 playground calls it about 48,000 times for every second of sound. A sine wave is a pure tone; this one is the A that
 orchestras tune to:
 
 ```muru
-import "sound.muru"
+import std/browser
 import std/math
 
-main! = sound.play!(t => math.sin(t * 440 * math.tau) * 0.3)
+main! = browser.play!(t => math.sin(t * 440 * math.tau) * 0.3)
 ```
 
 Press Play sound to hear it. Edits are heard while it plays, without starting again.
+
+## Without the files
+
+This draws and listens with `std/browser` alone. `browser.run!` takes a first state, and a function that gives the next
+state for each event: a frame, a key or the pointer. Move the pointer over the picture:
+
+```muru live
+import std/browser
+import std/math
+
+main! = browser.run!((0, 0), next!)
+
+next! : ((f64, f64), browser.Event) -> (f64, f64)
+next!(_, browser.PointerMove(x, y)) = (x, y)
+next!((x, y), browser.Frame(_)) =
+  browser.color!((0.1, 0.15, 0.2))
+  browser.fill_rect!(0, 0, browser.width!, browser.height!)
+  browser.color!((1, 0.8, 0.2))
+  browser.begin_path!
+  browser.arc!(x, y, browser.width! / 12, 0, math.tau)
+  browser.fill!
+  (x, y)
+next!(place, _) = place
+```
 
 ## Games
 
@@ -185,8 +211,8 @@ power(x, n) = x * power(x, n - 1)
 - A program can import the libraries and the examples, but not a file from your computer.
 - Your program is saved in this browser, on this computer. Copy link makes an address with the whole program after the `#`.
   Browsers don't send that part to a server, and anyone who opens the link gets the program.
-- A module that you download asks its page for the canvas, the sound or the game it uses.
-  [Using it from JavaScript](/javascript.html#what-a-program-asks-for) shows how to answer.
+- A module that you download runs on any page with `browser.js`.
+  [Using it from JavaScript](/javascript.html#drawing-games-and-sound) shows how.
 
 ## Keys in the editor
 

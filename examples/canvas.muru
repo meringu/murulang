@@ -1,53 +1,87 @@
-# Drawing in the playground.
+# Pictures, animations and shapes on a canvas of any size, drawn with `std/browser`.
 #
 # Positions go from 0 at the left to 1 at the right, and from 0 at the top to 1 at the bottom.
 # Colours are (red, green, blue), each from 0 to 1.
-import "color.muru"
+import std/browser
+import std/math
 
 type Color = (f64, f64, f64)
 
-# What the playground offers. It calls a picture's function for every point, on several processors at once.
-host still! : ((f64, f64) -> i32) -> () from "canvas"
-host moving! : ((f64, f64, f64, f64, f64) -> i32) -> () from "canvas"
-host frames! : (f64 ->! ()) -> () from "canvas"
-host fill! : i32 -> () from "canvas"
-host rect! : (f64, f64, f64, f64, i32) -> () from "canvas"
-host circle! : (f64, f64, f64, i32) -> () from "canvas"
-host line! : (f64, f64, f64, f64, f64, i32) -> () from "canvas"
-host text! : (f64, f64, f64, bytes, i32) -> () from "canvas"
-
 # A picture, from a function that gives the colour of each point
 export picture! : ((f64, f64) -> Color) -> ()
-picture!(colour) = still!((x, y) => color.pack(colour(x, y)))
+picture!(colour) = browser.pixels!(i32(browser.width!), i32(browser.height!), (0, 0, 0), (x, y, _) => colour(x, y))
 
 # The same, with the time in seconds as a third argument
 export animate! : ((f64, f64, f64) -> Color) -> ()
-animate!(colour) = moving!((x, y, time, _, _) => color.pack(colour(x, y, time)))
+animate!(colour) = follow!((x, y, time, _, _) => colour(x, y, time))
 
 # The same, with the position of the pointer as two more arguments
 export follow! : ((f64, f64, f64, f64, f64) -> Color) -> ()
-follow!(colour) = moving!((x, y, time, px, py) => color.pack(colour(x, y, time, px, py)))
+follow!(colour) =
+  browser.run!((512, 0, 0, (0.5, 0.5)), (scene, event) => next!(scene, event, colour))
+
+# The points in a row, the time of the last frame, how long frames take, and the pointer
+type Scene = (i32, f64, f64, (f64, f64))
+
+next! : (Scene, browser.Event, (f64, f64, f64, f64, f64) -> Color) -> Scene
+next!((size, last, _, pointer), browser.Frame(time), colour) if time == 0 or time < last =
+  paint!(size, time, pointer, colour)
+  (size, time, 0.016, pointer)
+next!((size, last, took, (px, py)), browser.Frame(time), colour) =
+  paint!(size, time, (px, py), colour)
+  average = took * 0.9 + (time - last) * 0.1
+  # Too slow for smooth movement: use fewer points.
+  if average > 0.045 and size > 128 then (size / 2, time, 0.016, (px, py)) else (size, time, average, (px, py))
+next!((size, last, took, _), browser.PointerMove(x, y), _) = (size, last, took, (x / browser.width!, y / browser.height!))
+next!(scene, _, _) = scene
+
+paint! : (i32, f64, (f64, f64), (f64, f64, f64, f64, f64) -> Color) -> ()
+paint!(size, time, (px, py), colour) =
+  browser.pixels!(size, size, (time, px, py), (x, y, (t, mx, my)) => colour(x, y, t, mx, my))
 
 # Calls a function for every frame, with the time in seconds. It draws with the functions below.
 export film! : (f64 ->! ()) -> ()
-film!(draw!) = frames!(draw!)
+film!(draw!) = browser.run!((), (_, event) => frame!(event, draw!))
+
+frame! : (browser.Event, f64 ->! ()) -> ()
+frame!(browser.Frame(time), draw!) = draw!(time)
+frame!(_, _) = ()
 
 # Covers everything with one colour
 export clear! : Color -> ()
-clear!(colour) = fill!(color.pack(colour))
+clear!(colour) = box!(0, 0, 1, 1, colour)
 
 # A filled rectangle, from its left and top edges
 export box! : (f64, f64, f64, f64, Color) -> ()
-box!(left, top, width, height, colour) = rect!(left, top, width, height, color.pack(colour))
+box!(left, top, width, height, colour) =
+  (w, h) = (browser.width!, browser.height!)
+  browser.color!(colour)
+  browser.fill_rect!(left * w, top * h, width * w, height * h)
 
 # A filled circle around a point
 export disc! : (f64, f64, f64, Color) -> ()
-disc!(x, y, radius, colour) = circle!(x, y, radius, color.pack(colour))
+disc!(x, y, radius, colour) =
+  (w, h) = (browser.width!, browser.height!)
+  browser.color!(colour)
+  browser.begin_path!
+  browser.arc!(x * w, y * h, radius * w, 0, math.tau)
+  browser.fill!
 
 # A straight line between two points
 export stroke! : ((f64, f64), (f64, f64), f64, Color) -> ()
-stroke!((x1, y1), (x2, y2), width, colour) = line!(x1, y1, x2, y2, width, color.pack(colour))
+stroke!((x1, y1), (x2, y2), width, colour) =
+  (w, h) = (browser.width!, browser.height!)
+  browser.color!(colour)
+  browser.line_style!(width * w, true)
+  browser.begin_path!
+  browser.move_to!(x1 * w, y1 * h)
+  browser.line_to!(x2 * w, y2 * h)
+  browser.stroke!
 
 # Text whose middle is at a point. Its size is the height of a line.
 export write! : (f64, f64, f64, bytes, Color) -> ()
-write!(x, y, size, words, colour) = text!(x, y, size, words, color.pack(colour))
+write!(x, y, size, words, colour) =
+  browser.color!(colour)
+  browser.font!(size * browser.height!, "system-ui, sans-serif")
+  browser.align!(0.5, 0.5)
+  browser.text!(x * browser.width!, y * browser.height!, words)

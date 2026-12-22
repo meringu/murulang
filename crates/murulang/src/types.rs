@@ -139,6 +139,8 @@ pub struct Data {
     pub name: Rc<str>,
     pub params: Vec<u8>,
     pub cases: Vec<(String, Vec<Ty>)>,
+    /// The names of the only case's fields, if they have any.
+    pub names: Vec<String>,
     /// Whether a value can hold another of the same type directly. Those live in memory.
     pub recursive: bool,
 }

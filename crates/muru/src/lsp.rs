@@ -287,7 +287,12 @@ impl Document {
         if let Some(rest) = word.strip_suffix('.') {
             let start = rest.trim_end_matches(in_name).len();
             let module = self.analysis.modules.iter().find(|m| m.0 == rest[start..]);
-            return module.map_or(json!([]), |(_, file, exports)| {
+            let fields = || {
+                let all = self.analysis.fields.iter();
+                all.map(|(name, ty, of)| json!({ "label": name, "kind": 5, "detail": format!("{ty}, in {of}") }))
+                    .collect()
+            };
+            return module.map_or_else(fields, |(_, file, exports)| {
                 exports
                     .iter()
                     .map(|(name, ty)| {
@@ -385,6 +390,6 @@ fn in_name(c: char) -> bool {
 fn definition(n: &Name) -> Option<Span> {
     match n.of {
         Origin::Local(span) | Origin::Function(span) => Some(span),
-        Origin::Module(_) | Origin::Builtin => None,
+        Origin::Module(_) | Origin::Builtin | Origin::Field => None,
     }
 }

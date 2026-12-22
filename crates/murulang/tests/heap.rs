@@ -42,6 +42,21 @@ impl Value {
 
 /// The functions that programs use
 const LIBRARY: &str = r#"
+type Box = Box(label : bytes, items : [bytes])
+
+fill : (Box, bytes) -> Box
+fill(box, x) = Box(items = box.items ++ [box.label ++ x], label = x, ..box)
+
+shelve : ([bytes], bytes) -> [bytes]
+shelve(list, x) =
+  full = list.fold(list, Box(label = x, items = []), fill)
+  if full.label == x then full.items else full.items ++ [full.label]
+
+tally : ([bytes], bytes) -> [bytes]
+tally(list, x) =
+  table = list.fold(list, map.empty, (t, w) => map.update(t, w, x, v => v ++ w))
+  map.keys(map.remove(table, x)) ++ map.values(table)
+
 type Tree = Leaf | Node(Tree, bytes, Tree)
 
 twice : bytes -> bytes
@@ -189,7 +204,30 @@ impl Writer {
             Kind::List => {
                 let (l, vl) = self.expr(Kind::List, d);
                 let vl = vl.list();
-                let (text, value) = match self.r.below(8) {
+                let (text, value) = match self.r.below(10) {
+                    8 => {
+                        let (a, va) = self.expr(Kind::Text, d);
+                        let va = va.text();
+                        let (mut label, mut items) = (va.clone(), vec![]);
+                        for x in vl {
+                            items.push(label + &x);
+                            label = x;
+                        }
+                        if label != va {
+                            items.push(label);
+                        }
+                        (format!("shelve({l}, {a})"), items)
+                    }
+                    9 => {
+                        let (a, va) = self.expr(Kind::Text, d);
+                        let va = va.text();
+                        let mut table = std::collections::BTreeMap::new();
+                        for x in vl {
+                            table.entry(x.clone()).or_insert(va.clone()).push_str(&x);
+                        }
+                        let keys = table.keys().filter(|k| **k != va).cloned();
+                        (format!("tally({l}, {a})"), keys.chain(table.values().cloned()).collect())
+                    }
                     0 | 1 => {
                         let (m, vm) = self.expr(Kind::List, d);
                         (format!("({l} ++ {m})"), [vl, vm.list()].concat())
@@ -260,7 +298,7 @@ impl Writer {
 
     /// A program and its output.
     fn program(&mut self) -> (String, String) {
-        let mut source = String::from("import std/bytes\nimport std/io\nimport std/list\n\nmain! =\n");
+        let mut source = String::from("import std/bytes\nimport std/io\nimport std/list\nimport std/map\n\nmain! =\n");
         let mut out = String::new();
         for _ in 0..8 {
             let kind = [Kind::Text, Kind::List, Kind::Tree][self.r.below(3)];

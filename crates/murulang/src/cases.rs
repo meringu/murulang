@@ -34,6 +34,10 @@ pub fn missing(rows: &[Vec<TPat>], wanted: &[TPat], tys: &[Ty], datas: &[Data]) 
             v
         })
     };
+    // No pattern looks at this value. Going into it might never end, if its type holds itself.
+    if wild(first) && rows.iter().all(|r| wild(&r[0])) {
+        return with(any_value(ty, &[]), rows.iter().map(|r| r[1..].to_vec()).collect());
+    }
     match ty {
         Ty::Bool => [true, false].into_iter().find_map(|b| {
             let wanted_here = wild(first) || matches!(first, TPat::Bool(x) if *x == b);

@@ -172,6 +172,23 @@ add((ax, ay), (bx, by)) = (ax + bx, ay + by)
 
 A tuple takes no memory: the compiler passes its parts as separate values.
 
+## Records
+
+With more than two or three values it gets hard to remember which is which. A record gives each one a name:
+
+```muru = 31
+type Player = Player(name : bytes, x : i32, score : i32)
+
+main = total(win(Player(name = "Ana", x = 4, score = 21)), 0)
+
+win(player) = Player(score = player.score + 10, ..player)
+
+total(player, extra) = player.score + extra
+```
+
+`player.score` reads a field. `Player(score = ..., ..player)` makes a new player that has everything from the old one but
+the score. A record takes no memory either.
+
 ## Pipes
 
 `x |> f(y)` is another way to write `f(x, y)`. It puts steps in the order they happen.
@@ -283,6 +300,27 @@ double(text) =
     Some(n) -> bytes.from_int(n * 2)
     None -> "not a number"
 ```
+
+## Tables
+
+`std/map` finds a value by its key. This program counts how often each word occurs:
+
+```muru = "a 2, b 3, c 1"
+import std/bytes
+import std/list
+import std/map
+
+main =
+  counts = list.fold(bytes.split("b a b c b a", ' '), map.empty, count)
+  bytes.join(list.map(map.pairs(counts), line), ", ")
+
+count(counts, word) = map.update(counts, word, 0, n => n + 1)
+
+line((word, n)) = word ++ " " ++ bytes.from_int(n)
+```
+
+A key can be anything that `<` can compare: numbers, text, tuples and more. Finding one of a million keys takes about 20
+steps.
 
 ## Doing things
 

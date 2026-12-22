@@ -81,3 +81,32 @@ fn the_browser_has_what_its_library_needs() {
     }
     assert!(checked > 25, "only {checked} functions found");
 }
+
+/// Sets and removes many keys, and looks at the tree itself.
+#[test]
+fn tables_stay_balanced() {
+    let source = r#"
+import std/map
+
+main = (map.size(table), sound(table), depth(table) < 20, map.get(table, 1) == None, map.get(table, 2) == Some(1))
+
+table = thin(1, fill(1, 0, map.empty))
+
+fill(_, 6000, t) = t
+fill(x, n, t) = fill((x * 5 + 1) & 8191, n + 1, map.set(map.set(t, n, n / 2), n + 10000, x))
+
+thin(n, t) = if n >= 6000 then t else thin(n + 2, map.remove(t, n))
+
+sound(map.Empty) = true
+sound(map.Node(l, _, _, r, n)) =
+  (a, b) = (map.size(l), map.size(r))
+  n == a + b + 1 and (n < 3 or a <= 3 * b and b <= 3 * a) and sound(l) and sound(r)
+
+depth(map.Empty) = 0
+depth(map.Node(l, _, _, r, _)) = 1 + max(depth(l), depth(r))
+"#;
+    for optimise in [false, true] {
+        let got = Runner::new().call(&compile(source, optimise).wasm, "main", &[]).unwrap();
+        assert_eq!(got.join(" "), "9000 1 1 1 1");
+    }
+}

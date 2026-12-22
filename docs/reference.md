@@ -82,6 +82,38 @@ type Option(a) = Some(a) | None
 type Result(a) = Ok(a) | Error(bytes)
 ```
 
+### Records
+
+A type with one case can give its values names. They are called fields, and such a type is a record.
+
+```muru = 5
+type Point = Point(x : f64, y : f64)
+
+main = distance(Point(x = 1, y = 2), Point(x = 4, y = 6))
+
+distance(a, b) =
+  dx = b.x - a.x
+  dy = b.y - a.y
+  sqrt(dx * dx + dy * dy)
+```
+
+| Written as | Meaning |
+|---|---|
+| `Point(x = 1, y = 2)` | a new value; the fields can be in any order |
+| `Point(1, 2)` | the same, by the order of the fields in the type |
+| `p.x` | one field |
+| `Point(x = 5, ..p)` | a new value like `p`, but with another `x` |
+| `Point(x = a, y = b)` | as a pattern: names both fields |
+| `Point(x = 0, ..)` | as a pattern: `x` has to match, and the others can be anything |
+
+A list or text in a field is changed in place if nothing else uses the old record, so
+`Game(moves = game.moves ++ [move], ..game)` copies nothing.
+
+If nothing else says what the type of `p` is, `p.x` takes it to be the only type in the file that has a field `x`, or
+the only one in the files that it imports.
+
+### Types from other files
+
 A type and its cases from an imported file are used with the file's name, as in `file.Kind` and `file.Folder`.
 
 ### Signatures
@@ -155,6 +187,7 @@ A function without parameters is a constant, and is used without parentheses.
 | `0 \| 1` | either; the alternatives can't name anything |
 | `(p, q)` | a tuple whose parts match |
 | `Some(p)`, `None` | a value of that case, whose values match |
+| `Point(x = p, ..)` | a [record](#records) whose fields match; `..` stands for the ones that aren't named |
 | `[p, q]` | a list of two items that match, or two bytes |
 | `[p, ..rest]` | one or more items; `rest` names the others, and may be left out |
 | `"--" ++ rest` | text that starts like that, and names what follows |
@@ -243,6 +276,7 @@ From tightest to loosest:
 | Operators | Meaning | Works on |
 |---|---|---|
 | `x[i]` | the item or byte at a position, from 0 | lists and `bytes` |
+| `x.name` | a field | [records](#records) |
 | `-x` | negation | numbers |
 | `*` `/` `%` | multiply, divide, remainder | numbers |
 | `+` `-` | add, subtract | numbers |

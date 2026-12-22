@@ -9,6 +9,7 @@ pub const ALL: &[(&str, &str)] = &[
     ("file", include_str!("../std/file.muru")),
     ("io", include_str!("../std/io.muru")),
     ("list", include_str!("../std/list.muru")),
+    ("map", include_str!("../std/map.muru")),
     ("math", include_str!("../std/math.muru")),
     ("process", include_str!("../std/process.muru")),
     ("random", include_str!("../std/random.muru")),

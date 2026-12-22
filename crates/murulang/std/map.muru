@@ -1,0 +1,135 @@
+# Tables that find a value by its key. The type `map.Map(bytes, i32)` is a table with text as keys and numbers as values.
+
+# A table with keys of type `k` and values of type `v`. Its cases are how it is stored: a tree with the smaller keys on
+# the left, and how many keys there are. Use the functions below instead of them.
+type Map(k, v) = Empty | Node(Map(k, v), k, v, Map(k, v), i32)
+
+# A table with nothing in it
+export empty : Map(k, v)
+empty = Empty
+
+# The table with a value for the key, in place of the one that it had
+export set : (Map(k, v), k, v) -> Map(k, v)
+set(Empty, key, value) = Node(Empty, key, value, Empty, 1)
+set(Node(left, k, v, right, n), key, value) =
+  if key == k then Node(left, key, value, right, n)
+  else if key < k then balance(set(left, key, value), k, v, right)
+  else balance(left, k, v, set(right, key, value))
+
+# The value of a key, if it has one
+export get : (Map(k, v), k) -> Option(v)
+get(Empty, _) = None
+get(Node(left, k, v, right, _), key) = if key == k then Some(v) else get(if key < k then left else right, key)
+
+# The value of a key, or else the third argument
+export get_or : (Map(k, v), k, v) -> v
+get_or(map, key, other) =
+  match get(map, key)
+    Some(value) -> value
+    None -> other
+
+# Whether there is a value for the key
+export has : (Map(k, v), k) -> bool
+has(Empty, _) = false
+has(Node(left, k, _, right, _), key) = key == k or has(if key < k then left else right, key)
+
+# The table with the value of one key replaced by what `f` gives for it. If it has none yet, `f` gets `first`:
+# `update(counts, word, 0, n => n + 1)` counts a word.
+export update : (Map(k, v), k, v, v -> v) -> Map(k, v)
+update(Empty, key, first, f) = Node(Empty, key, f(first), Empty, 1)
+update(Node(left, k, v, right, n), key, first, f) =
+  if key == k then Node(left, k, f(v), right, n)
+  else if key < k then balance(update(left, key, first, f), k, v, right)
+  else balance(left, k, v, update(right, key, first, f))
+
+# The table without a key
+export remove : (Map(k, v), k) -> Map(k, v)
+remove(Empty, _) = Empty
+remove(Node(left, k, v, right, _), key) =
+  if key == k then join(left, right)
+  else if key < k then balance(remove(left, key), k, v, right)
+  else balance(left, k, v, remove(right, key))
+
+# How many keys there are
+export size : Map(k, v) -> i32
+size(Empty) = 0
+size(Node(_, _, _, _, n)) = n
+
+# Goes through the table by order of the keys, with a running result:
+# `fold(ages, 0, (sum, name, age) => sum + age)` adds up the values
+export fold : (Map(k, v), a, (a, k, v) -> a) -> a
+fold(Empty, result, _) = result
+fold(Node(left, k, v, right, _), result, f) = fold(right, f(fold(left, result, f), k, v), f)
+
+# Does something for each key and its value, by order of the keys
+export each! : (Map(k, v), (k, v) ->! ()) -> ()
+each!(Empty, _) = ()
+each!(Node(left, k, v, right, _), act!) =
+  each!(left, act!)
+  act!(k, v)
+  each!(right, act!)
+
+# The keys in order
+export keys : Map(k, v) -> [k]
+keys(map) = fold(map, [], (out, k, _) => out ++ [k])
+
+# The values, by order of their keys
+export values : Map(k, v) -> [v]
+values(map) = fold(map, [], (out, _, v) => out ++ [v])
+
+# The keys with their values, in order of the keys
+export pairs : Map(k, v) -> [(k, v)]
+pairs(map) = fold(map, [], (out, k, v) => out ++ [(k, v)])
+
+# A table from keys with their values. Of a key that is there twice, the last value counts.
+export from_pairs : [(k, v)] -> Map(k, v)
+from_pairs(list) = add_pairs(Empty, list)
+
+add_pairs : (Map(k, v), [(k, v)]) -> Map(k, v)
+add_pairs(map, []) = map
+add_pairs(map, [(k, v), ..rest]) = add_pairs(set(map, k, v), rest)
+
+node : (Map(k, v), k, v, Map(k, v)) -> Map(k, v)
+node(left, k, v, right) =
+  n = size(left) + size(right) + 1
+  Node(left, k, v, right, n)
+
+# Neither side gets more than three times as large as the other, so a key is never far down.
+balance : (Map(k, v), k, v, Map(k, v)) -> Map(k, v)
+balance(left, k, v, right) =
+  (a, b) = (size(left), size(right))
+  if a + b < 2 then node(left, k, v, right)
+  else if b > 3 * a then lean_left(left, k, v, right)
+  else if a > 3 * b then lean_right(left, k, v, right)
+  else node(left, k, v, right)
+
+lean_left : (Map(k, v), k, v, Map(k, v)) -> Map(k, v)
+lean_left(a, k, v, Node(Node(b, k3, v3, c, n), k2, v2, d, _)) if n >= 2 * size(d) =
+  node(node(a, k, v, b), k3, v3, node(c, k2, v2, d))
+lean_left(a, k, v, Node(b, k2, v2, c, _)) = node(node(a, k, v, b), k2, v2, c)
+lean_left(a, k, v, Empty) = node(a, k, v, Empty)
+
+lean_right : (Map(k, v), k, v, Map(k, v)) -> Map(k, v)
+lean_right(Node(a, k2, v2, Node(b, k3, v3, c, n), _), k, v, d) if n >= 2 * size(a) =
+  node(node(a, k2, v2, b), k3, v3, node(c, k, v, d))
+lean_right(Node(a, k2, v2, b, _), k, v, c) = node(a, k2, v2, node(b, k, v, c))
+lean_right(Empty, k, v, b) = node(Empty, k, v, b)
+
+# Everything in two tables, where the keys of the first one are smaller
+join : (Map(k, v), Map(k, v)) -> Map(k, v)
+join(Empty, right) = right
+join(left, Empty) = left
+join(left, right) =
+  match first(right)
+    Some((k, v)) -> balance(left, k, v, without_first(right))
+    None -> left
+
+first : Map(k, v) -> Option((k, v))
+first(Empty) = None
+first(Node(Empty, k, v, _, _)) = Some((k, v))
+first(Node(left, _, _, _, _)) = first(left)
+
+without_first : Map(k, v) -> Map(k, v)
+without_first(Empty) = Empty
+without_first(Node(Empty, _, _, right, _)) = right
+without_first(Node(left, k, v, right, _)) = balance(without_first(left), k, v, right)

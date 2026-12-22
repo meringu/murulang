@@ -9,6 +9,7 @@ a WebAssembly module.
 2. **Load.** Imported files and libraries go through steps 1 and 3 first. When building a program, the functions of a
    library that nothing in the program names are dropped before this.
 3. **Check.** Type inference gives every expression one type, and makes sure that only functions with a `!` have effects.
+   Each name for a record becomes a name for each of its fields, so that they are counted and freed one by one.
    A second check proves that the equations of each function cover every argument, and names a missing case if they
    don't.
 4. **Lower.** Equations, guards and patterns become plain `if` expressions on WebAssembly values. Tuples become separate

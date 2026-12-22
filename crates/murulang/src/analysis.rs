@@ -16,6 +16,8 @@ pub struct Analysis {
     /// Every place that names a value or function, in order.
     pub names: Vec<Name>,
     pub modules: Vec<Module>,
+    /// The fields of every record in reach: the name of the field, its type, and the name of the record.
+    pub fields: Vec<(String, String, String)>,
     /// The source of every module that has one, by its file.
     sources: HashMap<String, String>,
 }
@@ -73,6 +75,11 @@ pub fn analyse(source: &str, files: &dyn Fn(&str) -> Option<Vec<u8>>) -> Analysi
         })
         .collect();
     let (result, names) = check::check(&program, "", &mut loader.world, &imports, true);
+    let fields = loader.world.datas.iter().flat_map(|d| {
+        let types = d.cases.first().into_iter().flat_map(|c| &c.1);
+        d.names.iter().zip(types).map(|(n, t)| (n.clone(), t.to_string(), d.name.to_string()))
+    });
+    let fields = fields.collect();
     // With a declaration or module missing, further errors would mostly be about that.
     if !broken && !missing_module {
         match result {
@@ -80,7 +87,7 @@ pub fn analyse(source: &str, files: &dyn Fn(&str) -> Option<Vec<u8>>) -> Analysi
             Err(e) => diagnostics.extend(e),
         }
     }
-    Analysis { diagnostics, names, modules, sources: loader.sources }
+    Analysis { diagnostics, names, modules, fields, sources: loader.sources }
 }
 
 impl Analysis {
@@ -97,7 +104,7 @@ impl Analysis {
     /// The comment that explains a name.
     pub fn doc(&self, source: &str, name: &Name) -> Option<String> {
         match &name.of {
-            Origin::Local(_) => None,
+            Origin::Local(_) | Origin::Field => None,
             Origin::Function(start) => comment_above(source, *start),
             Origin::Module(m) => {
                 let file = &self.modules.iter().find(|x| x.0 == *m)?.1;

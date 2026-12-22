@@ -484,7 +484,7 @@ fn children(e: &TExpr) -> Vec<&TExpr> {
         | TKind::Tuple(v)
         | TKind::List(v)
         | TKind::Case(_, v) => v.iter().collect(),
-        TKind::Negate(a) | TKind::Not(a) => vec![a],
+        TKind::Negate(a) | TKind::Not(a) | TKind::Field(a, _) => vec![a],
         TKind::Binary(_, a, b) | TKind::Index(a, b) => vec![a, b],
         TKind::If(a, b, c) => vec![a, b, c],
         TKind::Match(v, cases) => {
@@ -1275,6 +1275,7 @@ impl<'a> Lower<'_, 'a> {
                 }
             }
             TKind::Function(..) | TKind::Lambda(_) => unreachable!("only arguments can be functions"),
+            TKind::Field(..) => unreachable!("the checker takes records apart"),
             TKind::Call(f, types, args) => {
                 let f = FnVal::Def(*f, types.iter().map(|t| self.ty(t)).collect());
                 self.call(f, None, args, after, e)

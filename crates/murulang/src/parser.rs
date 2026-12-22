@@ -323,18 +323,43 @@ impl Parser {
                     if !capital(&name) {
                         return Err(Diag::error(span, "the name of a case starts with a capital letter"));
                     }
-                    let mut fields = Vec::new();
+                    let (mut fields, mut names) = (Vec::new(), Vec::new());
                     if self.eat("(") {
-                        fields.push(self.type_expr()?);
-                        while self.eat(",") {
+                        loop {
+                            if self.followed_by(":") {
+                                let (field, at) = self.name("a name for the field")?;
+                                if capital(&field) || field.ends_with('!') || field == "_" {
+                                    return Err(Diag::error(at, "the name of a field is a plain name, such as `size`"));
+                                }
+                                if names.contains(&field) {
+                                    return Err(Diag::error(at, format!("there is already a field called `{field}`")));
+                                }
+                                self.bump();
+                                names.push(field);
+                            }
                             fields.push(self.type_expr()?);
+                            if !names.is_empty() && names.len() != fields.len() {
+                                return Err(Diag::error(
+                                    self.previous(),
+                                    "either all of the fields have a name, or none",
+                                ));
+                            }
+                            if !self.eat(",") || self.is(")") {
+                                break;
+                            }
                         }
                         self.expect(")")?;
                     }
-                    cases.push(CaseDecl { name, span, fields });
+                    cases.push(CaseDecl { name, span, fields, names });
                     if !self.eat("|") {
                         break;
                     }
+                }
+                if cases.len() > 1
+                    && let Some(c) = cases.iter().find(|c| !c.names.is_empty())
+                {
+                    return Err(Diag::error(c.span, "only a type with one case can name its fields")
+                        .help("give the fields a type of their own, and let this case hold a value of that type"));
                 }
                 TypeBody::Cases(cases)
             }
@@ -342,6 +367,31 @@ impl Parser {
         };
         self.margin = outer;
         Ok(TypeDecl { name, span, params, body })
+    }
+
+    /// Whether this is a name, and `s` comes after it.
+    fn followed_by(&self, s: &'static str) -> bool {
+        matches!(self.peek(), Tok::Name(_)) && self.tokens.get(self.at + 1).is_some_and(|t| t.tok == Tok::Sym(s))
+    }
+
+    /// Whether what follows is `(name = ...` or `(..`: fields by their names.
+    fn named(&self) -> bool {
+        let after = |n: usize| self.tokens.get(self.at + n).map(|t| &t.tok);
+        self.is("(")
+            && !self.raw().first
+            && (after(1) == Some(&Tok::Sym(".."))
+                || matches!(after(1), Some(Tok::Name(_))) && after(2) == Some(&Tok::Sym("=")))
+    }
+
+    /// `name =`, before the value of a field.
+    fn field(&mut self) -> Res<(String, Span)> {
+        if !self.followed_by("=") {
+            return Err(Diag::error(self.here(), "expected a field, such as `size = 1`")
+                .help("if one field is given by name, all of them are"));
+        }
+        let field = self.name("a field")?;
+        self.bump();
+        Ok(field)
     }
 
     fn sig_decl(&mut self, program: &mut Program, name: String, span: Span, exported: bool) -> Res<()> {
@@ -482,6 +532,24 @@ impl Parser {
                 self.bump();
                 let (module, name) =
                     if self.eat(".") { (Some(first), self.name("the name of a case")?.0) } else { (None, first) };
+                if self.named() {
+                    self.bump();
+                    let (mut fields, mut rest) = (Vec::new(), false);
+                    while !self.is(")") {
+                        if self.eat("..") {
+                            rest = true;
+                            break;
+                        }
+                        let (field, span) = self.field()?;
+                        fields.push((field, span, self.pattern()?));
+                        if !self.eat(",") {
+                            break;
+                        }
+                    }
+                    let end = self.expect(")")?;
+                    let kind = PatternKind::Record { module, name, fields, rest };
+                    return Ok(Pattern { kind, span: start.to(end) });
+                }
                 let args = if self.is("(") && !self.raw().first { self.params()? } else { Vec::new() };
                 return Ok(Pattern { kind: PatternKind::Case { module, name, args }, span: start.to(self.previous()) });
             }
@@ -595,10 +663,12 @@ impl Parser {
             }
             let value = self.expr_from_line_start(col)?;
             if self.raw().first && self.raw().col == col && !matches!(self.raw().tok, Tok::Word("then" | "else")) {
+                self.not_changed(&value)?;
                 self.end_of_line()?;
                 bindings.push((None, value));
                 continue;
             }
+            self.not_changed(&value)?;
             break value;
         };
         self.margin = outer;
@@ -615,6 +685,16 @@ impl Parser {
         }
         let span = start.to(result.span);
         Ok(Expr { kind: ExprKind::Block(bindings, Box::new(result)), span })
+    }
+
+    /// Explains what to do instead of `ball.x = 3`.
+    fn not_changed(&self, value: &Expr) -> Res<()> {
+        let field = matches!(value.kind, ExprKind::Field(..) | ExprKind::Name { module: Some(_), .. });
+        if !field || !self.is("=") {
+            return Ok(());
+        }
+        Err(Diag::error(self.here(), "a value never changes, so its fields can't be set")
+            .help("make a new value: `new = Name(field = ..., ..old)`"))
     }
 
     /// Reads `pattern` if this line is `pattern = ...`.
@@ -757,7 +837,13 @@ impl Parser {
             return Ok(Expr { kind, span });
         }
         let mut e = self.atom()?;
-        while self.is("[") && !self.raw().first {
+        while (self.is("[") || self.is(".")) && !self.raw().first {
+            if self.eat(".") {
+                let (field, at) = self.name("the name of a field")?;
+                let span = start.to(at);
+                e = Expr { kind: ExprKind::Field(Box::new(e), field, at), span };
+                continue;
+            }
             self.bump();
             let outer = std::mem::replace(&mut self.margin, 1);
             self.open += 1;
@@ -805,6 +891,9 @@ impl Parser {
                 let (module, name) =
                     if self.eat(".") { (Some(first), self.name("the name of an export")?.0) } else { (None, first) };
                 let name_span = start.to(self.previous());
+                if capital(&name) && self.named() {
+                    return self.record(start, module, name);
+                }
                 if capital(&name) {
                     let args = if self.is("(") && !self.raw().first { self.args()? } else { Vec::new() };
                     return Ok(Expr { kind: ExprKind::Case { module, name, args }, span: start.to(self.previous()) });
@@ -838,21 +927,52 @@ impl Parser {
     }
 
     fn items(&mut self, opening: &str, closing: &str) -> Res<Vec<Expr>> {
-        let open = self.expect(opening)?;
-        let outer = std::mem::replace(&mut self.margin, 1);
-        self.open += 1;
+        let (open, outer) = self.enter(opening)?;
         let mut items = Vec::new();
         if !self.is(closing) {
-            loop {
+            items.push(self.expr()?);
+            while self.eat(",") {
                 items.push(self.expr()?);
-                if !self.eat(",") {
-                    break;
-                }
             }
         }
+        self.leave(closing, open, outer)?;
+        Ok(items)
+    }
+
+    /// `(x = 1, ..old)`
+    #[inline(never)]
+    fn record(&mut self, start: Span, module: Option<String>, name: String) -> Res<Expr> {
+        let (open, outer) = self.enter("(")?;
+        let (mut fields, mut base) = (Vec::new(), None);
+        while !self.is(")") {
+            if self.eat("..") {
+                base = Some(Box::new(self.expr()?));
+                if self.is(",") {
+                    return Err(Diag::error(self.here(), "`..` has to come last"));
+                }
+                break;
+            }
+            let (field, span) = self.field()?;
+            fields.push((field, span, self.expr()?));
+            if !self.eat(",") {
+                break;
+            }
+        }
+        self.leave(")", open, outer)?;
+        Ok(Expr { kind: ExprKind::Record { module, name, fields, base }, span: start.to(self.previous()) })
+    }
+
+    /// Reads an opening bracket. Gives its place, and the margin outside of it.
+    fn enter(&mut self, opening: &str) -> Res<(Span, usize)> {
+        let open = self.expect(opening)?;
+        self.open += 1;
+        Ok((open, std::mem::replace(&mut self.margin, 1)))
+    }
+
+    fn leave(&mut self, closing: &str, open: Span, outer: usize) -> Res<()> {
         if !self.is(closing) {
             if *self.peek() == Tok::End {
-                let what = if opening == "(" { "parenthesis" } else { "bracket" };
+                let what = if closing == ")" { "parenthesis" } else { "bracket" };
                 return Err(Diag::error(open, format!("this {what} is never closed")));
             }
             self.open = 0;
@@ -864,7 +984,7 @@ impl Parser {
         self.bump();
         self.open -= 1;
         self.margin = outer;
-        Ok(items)
+        Ok(())
     }
 
     /// `then` and `else` may start a line at any indentation inside the declaration.

@@ -319,3 +319,53 @@ fn output_is_small_and_stable() {
     assert_eq!(out.wat().matches("f64.mul").count(), 1, "{}", out.wat());
     assert!(!out.wat().contains("sqrt"));
 }
+
+#[test]
+fn records() {
+    let ball = "type Point = Point(x : f64, y : f64)\ntype Ball = Ball(at : Point, speed : f64)\n\
+        b = Ball(speed = 3, at = Point(1, 2))\n";
+    let with = |rest: &str| format!("{ball}{rest}");
+    main_is(&with("main = (b.at.x, b.at.y, b.speed)"), "1.0 2.0 3.0");
+    main_is(&with("main = Point(x = 9, ..b.at).y"), "2.0");
+    main_is(&with("main = Ball(at = Point(y = 5, ..b.at), ..b).at == Point(1, 5)"), "1");
+    main_is(&with("main = f(b)\nf(Ball(speed = s, ..)) = s"), "3.0");
+    main_is(&with("main = f(b)\nf(Ball(at = Point(x = 1, ..), ..)) = 10\nf(_) = 20"), "10");
+    // The type of `ball` follows from the field.
+    main_is(&with("main = f(b)\nf(ball) = ball.at.x + ball.speed"), "4.0");
+    main_is(&with("main = [b][0].speed"), "3.0");
+    main_is(&with("main = f(1).at.y\nf(n) = Ball(speed = n, ..b)"), "2.0");
+    main_is(&with("main =\n  Ball(at = p, speed = s) = b\n  p.x + s"), "4.0");
+    main_is(
+        "type P(a, b) = P(one : a, two : b)\nmain = swap(P(1, 2.5)).one\n\
+        swap : P(a, b) -> P(b, a)\nswap(p) = P(one = p.two, two = p.one)",
+        "2.5",
+    );
+    main_is(
+        "type N = N(v : i32, next : Option(N))\nmain = total(N(1, Some(N(v = 2, next = None))))\n\
+        total(n) =\n  match n.next\n    None -> n.v\n    Some(m) -> n.v + total(m)",
+        "3",
+    );
+
+    fails(&with("main = b.size"), "`Ball` has no field `size` | it has at, speed");
+    fails(&with("main = b.sped"), "did you mean `speed`?");
+    fails(&with("main = Point(x = 1).x"), "the field `y` is missing");
+    fails(&with("main = Point(x = 1, x = 2, y = 3).x"), "`x` is here twice");
+    fails(&with("main = Point(x = 1, 2).x"), "expected a field");
+    fails(&with("main = f(b)\nf(Ball(speed = s)) = s"), "the field `at` is missing");
+    fails(&with("main =\n  p = b.at\n  p.x = 3\n  p.x"), "a value never changes");
+    fails(&with("main =\n  p = b.at\n  p.move(3)"), "values don't have functions");
+    fails("main = f(3)\nf(n) = n.size", "no type here has a field `size`");
+    fails("main = f(3)\nf : i32 -> i32\nf(n) = n.size", "which has no fields");
+    fails("type T = A(x : i32) | B\nmain = 1", "only a type with one case can name its fields");
+    fails("type T = T(x : i32, i32)\nmain = 1", "either all of the fields have a name, or none");
+}
+
+/// The case that decides comes after a value whose type holds itself.
+#[test]
+fn cases_after_a_recursive_type() {
+    main_is(
+        "type T = Leaf | Node(T, i32, T)\nmain = f(Leaf, Node(Leaf, 7, Leaf))\n\
+         f : (T, T) -> i32\nf(_, Node(_, n, _)) = n\nf(_, Leaf) = 0",
+        "7",
+    );
+}

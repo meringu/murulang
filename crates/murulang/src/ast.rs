@@ -66,6 +66,8 @@ pub struct CaseDecl {
     pub name: String,
     pub span: Span,
     pub fields: Vec<TypeExpr>,
+    /// The names of the fields, if they have any. Only the case of a type with one can.
+    pub names: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -121,6 +123,13 @@ pub enum PatternKind {
         name: String,
         args: Vec<Pattern>,
     },
+    /// `Ball(x = 0, ..)`: some fields by name. `rest` says whether there may be others.
+    Record {
+        module: Option<String>,
+        name: String,
+        fields: Vec<(String, Span, Pattern)>,
+        rest: bool,
+    },
     Or(Vec<Pattern>),
 }
 
@@ -159,6 +168,15 @@ pub enum ExprKind {
         name: String,
         args: Vec<Expr>,
     },
+    /// `Ball(x = 1, ..old)`: fields by name, and where the others come from.
+    Record {
+        module: Option<String>,
+        name: String,
+        fields: Vec<(String, Span, Expr)>,
+        base: Option<Box<Expr>>,
+    },
+    /// `value.name`, and where the name is
+    Field(Box<Expr>, String, Span),
     Negate(Box<Expr>),
     Not(Box<Expr>),
     Binary {

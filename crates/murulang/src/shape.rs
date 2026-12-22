@@ -174,6 +174,11 @@ impl<'a> Labels<'a> {
             ExprKind::Tuple(items) | ExprKind::List(items) | ExprKind::Case { args: items, .. } => {
                 items.iter().for_each(|e| self.name(e, label));
             }
+            ExprKind::Record { fields, base, .. } => {
+                fields.iter().for_each(|(name, _, e)| self.name(e, name));
+                base.iter().for_each(|e| self.name(e, label));
+            }
+            ExprKind::Field(a, ..) => self.name(a, label),
             ExprKind::Index(a, b) => [a, b].into_iter().for_each(|e| self.name(e, label)),
             ExprKind::Lambda(_, body) => self.name(body, label),
             ExprKind::Match(value, cases) => {

@@ -45,6 +45,8 @@ pub enum TKind {
     Index(Box<TExpr>, Box<TExpr>),
     /// The number of the case, and its fields.
     Case(usize, Vec<TExpr>),
+    /// A field by its name. Checking replaces it by a name that a pattern gives.
+    Field(Box<TExpr>, String),
 }
 
 #[derive(Debug, Clone)]
@@ -153,12 +155,15 @@ pub enum Origin {
     /// The module's name in this file.
     Module(String),
     Builtin,
+    /// A field of a value
+    Field,
 }
 
-/// `seq[...]` whose type wasn't known when it was read.
+/// `seq[...]` or `value.field`, whose type wasn't known when it was read.
 struct Later {
-    sequence: Ty,
+    of: Ty,
     item: Ty,
+    field: Option<(String, Span)>,
 }
 
 struct Checker<'a> {
@@ -179,6 +184,8 @@ struct Checker<'a> {
     locals: Vec<(String, Ty, Span)>,
     literals: Vec<(Number, Ty, Span)>,
     later: Vec<Later>,
+    /// Names for the fields of the records that have a name themselves.
+    split: HashMap<LocalId, Vec<LocalId>>,
     calls: HashSet<usize>,
     /// Whether the code being read may do things, and whether it did.
     may: bool,
@@ -246,6 +253,7 @@ pub fn check(
         locals: Vec::new(),
         literals: Vec::new(),
         later: Vec::new(),
+        split: HashMap::new(),
         calls: HashSet::new(),
         may: false,
         did: false,
@@ -277,11 +285,12 @@ fn types(program: &Program, c: &mut Checker) {
             // `type Board = Grid(i32)` gives an existing type another name.
             TypeBody::Cases(cases)
                 if cases.len() == 1
+                    && cases[0].names.is_empty()
                     && cases[0].name != t.name
                     && (program.types.iter().any(|u| u.name == cases[0].name)
                         || c.world.modules.first().is_some_and(|m| m.types.contains_key(&cases[0].name))) =>
             {
-                let CaseDecl { name, span, fields } = cases[0].clone();
+                let CaseDecl { name, span, fields, .. } = cases[0].clone();
                 aliases.push((t, TypeExpr::Name { module: None, name, args: fields, span }));
             }
             TypeBody::Cases(cases) => {
@@ -290,6 +299,7 @@ fn types(program: &Program, c: &mut Checker) {
                     name: t.name.as_str().into(),
                     params: t.params.clone(),
                     cases: Vec::new(),
+                    names: cases[0].names.clone(),
                     recursive: false,
                 });
                 c.module.types.insert(t.name.clone(), TypeDef::Data(id));
@@ -501,8 +511,8 @@ fn check_program<'a>(program: &'a Program, c: &mut Checker<'a>) -> Result<(usize
         let exported = matches!(g.name, "main" | "main!") || sigs.get(g.name).is_some_and(|s| s.exported);
         fns.push((c.fns[i].clone(), exported, cases));
     }
-    while c.settle_later(false) {}
-    while c.settle_later(true) {}
+    while c.settle_later(false) || c.settle_later(true) {}
+    errors.append(&mut c.errors);
     if !errors.is_empty() {
         return Err(errors);
     }
@@ -749,7 +759,7 @@ impl TExpr {
             | TKind::Tuple(args)
             | TKind::List(args)
             | TKind::Case(_, args) => args.iter_mut().for_each(f),
-            TKind::Negate(a) | TKind::Not(a) | TKind::Match(a, _) => f(a),
+            TKind::Negate(a) | TKind::Not(a) | TKind::Match(a, _) | TKind::Field(a, _) => f(a),
             TKind::Binary(_, a, b) | TKind::Index(a, b) => {
                 f(a);
                 f(b);
@@ -894,9 +904,7 @@ impl Checker<'_> {
                     return Err(Diag::error(p.span, format!("`{name}` already has a value here"))
                         .help("a name never changes its value; pick a new name"));
                 }
-                let id = self.next_local;
-                self.next_local += 1;
-                self.locals.push((name.clone(), ty.clone(), p.span));
+                let id = self.local(name, ty, p.span);
                 scope.names.push((name.clone(), id, ty.clone(), p.span));
                 self.local_fact(name, ty, p.span, p.span);
                 if warn {
@@ -947,6 +955,26 @@ impl Checker<'_> {
                 let args = args.iter().zip(&fields);
                 TPat::Case(n, args.map(|(p, t)| self.pattern(p, t, scope, warn)).collect::<Res<_>>()?)
             }
+            PatternKind::Record { module, name, fields, rest } => {
+                let (id, data, tys) = self.record(module.as_deref(), name, p.span)?;
+                self.expect(ty, &data, p.span)?;
+                let mut parts = vec![None; tys.len()];
+                for (field, span, p) in fields {
+                    let i = self.place(id, field, *span)?;
+                    if parts[i].is_some() {
+                        return Err(Diag::error(*span, format!("`{field}` is here twice")));
+                    }
+                    parts[i] = Some(self.pattern(p, &tys[i], scope, warn)?);
+                }
+                if let Some(i) = parts.iter().position(Option::is_none)
+                    && !rest
+                {
+                    let missing = &self.world.datas[id].names[i];
+                    return Err(Diag::error(p.span, format!("the field `{missing}` is missing"))
+                        .help("end with `..` to leave out the fields that you don't need"));
+                }
+                TPat::Case(0, parts.into_iter().map(|p| p.unwrap_or(TPat::Any)).collect())
+            }
             PatternKind::Tuple(parts) => {
                 let tys: Vec<Ty> = parts.iter().map(|_| self.solver.fresh(Kind::Any)).collect();
                 self.expect(ty, &Ty::Tuple(tys.clone()), p.span)?;
@@ -963,6 +991,118 @@ impl Checker<'_> {
                 TPat::Or(options)
             }
         })
+    }
+
+    fn local(&mut self, name: &str, ty: &Ty, span: Span) -> LocalId {
+        self.next_local += 1;
+        self.locals.push((name.to_string(), ty.clone(), span));
+        self.next_local - 1
+    }
+
+    /// A type whose fields have names: its place, and the types of the fields.
+    fn record(&mut self, module: Option<&str>, name: &str, span: Span) -> Res<(usize, Ty, Vec<Ty>)> {
+        let (_, ty, fields) = self.case(module, name, span)?;
+        let Ty::Data(id, ..) = ty else { unreachable!() };
+        if self.world.datas[id].names.is_empty() {
+            return Err(Diag::error(span, format!("the fields of `{name}` have no names"))
+                .help("a type with one case can give them: `type Point = Point(x : f64, y : f64)`"));
+        }
+        Ok((id, ty, fields))
+    }
+
+    /// The place of a field.
+    fn place(&self, id: usize, field: &str, span: Span) -> Res<usize> {
+        let data = &self.world.datas[id];
+        if let Some(i) = data.names.iter().position(|n| n == field) {
+            return Ok(i);
+        }
+        let d = Diag::error(span, format!("`{}` has no field `{field}`", data.name));
+        Err(match closest(field, data.names.iter().map(String::as_str)) {
+            Some(n) => d.help(format!("did you mean `{n}`?")),
+            None if data.names.is_empty() => d.help("its fields have no names"),
+            None => d.help(format!("it has {}", data.names.join(", "))),
+        })
+    }
+
+    /// The type of a field, if it is known what it is a field of.
+    fn field(&mut self, of: &Ty, field: &str, span: Span) -> Res<Option<Ty>> {
+        match self.solver.shallow(of) {
+            Ty::Var(_) => Ok(None),
+            Ty::Data(id, _, args) => {
+                let i = self.place(id, field, span)?;
+                let data = &self.world.datas[id];
+                Ok(Some(data.cases[0].1[i].with(&data.params, &args)))
+            }
+            t => Err(Diag::error(span, format!("this is {}, which has no fields", self.solver.describe(&t)))),
+        }
+    }
+
+    /// The only type in reach that has a field with this name.
+    fn guess(&mut self, field: &str, span: Span) -> Res<Ty> {
+        let has = |t: &TypeDef| match t {
+            TypeDef::Data(id) if self.world.datas[*id].names.iter().any(|n| n == field) => Some(*id),
+            _ => None,
+        };
+        let mut found: Vec<usize> = self.module.types.values().filter_map(has).collect();
+        if found.is_empty() {
+            found = self.imports.iter().flat_map(|i| self.world.modules[i.1].types.values().filter_map(has)).collect();
+            found.sort_unstable();
+            found.dedup();
+        }
+        let [id] = found[..] else {
+            let what = if found.is_empty() { "no type here has" } else { "more than one type has" };
+            return Err(Diag::error(span, format!("{what} a field `{field}`"))
+                .help("write down the type of the function that this is in"));
+        };
+        let data = &self.world.datas[id];
+        let (name, n) = (data.name.clone(), data.params.len());
+        Ok(Ty::Data(id, name, (0..n).map(|_| self.solver.fresh(Kind::Any)).collect()))
+    }
+
+    /// `Ball(x = 1, ..old)`
+    fn build(
+        &mut self,
+        (module, name): (Option<&str>, &str),
+        fields: &[(String, Span, Expr)],
+        base: Option<&Expr>,
+        span: Span,
+        scope: &mut Scope,
+    ) -> Res<(TKind, Ty)> {
+        let (id, ty, tys) = self.record(module, name, span)?;
+        let mut order = Vec::new();
+        let mut values = Vec::new();
+        for (field, at, value) in fields {
+            let i = self.place(id, field, *at)?;
+            if order.contains(&i) {
+                return Err(Diag::error(*at, format!("`{field}` is here twice")));
+            }
+            order.push(i);
+            values.push(self.expr_of(value, &tys[i], scope)?);
+        }
+        if base.is_none() {
+            if let Some(i) = (0..tys.len()).find(|i| !order.contains(i)) {
+                let missing = &self.world.datas[id].names[i];
+                return Err(Diag::error(span, format!("the field `{missing}` is missing"))
+                    .help("give every field, or take the others from a value with `..value` at the end"));
+            }
+            if order.is_sorted() {
+                return Ok((TKind::Case(0, values), ty));
+            }
+        }
+        // The values are worked out in the order in which they are written.
+        let mut lines = Vec::new();
+        let names: Vec<LocalId> = tys.iter().map(|t| self.local("", t, span)).collect();
+        for (i, value) in order.iter().zip(values) {
+            lines.push((TPat::Bind(names[*i]), value));
+        }
+        if let Some(base) = base {
+            let base = self.expr_of(base, &ty, scope)?;
+            let bind = |i| if order.contains(&i) { TPat::Any } else { TPat::Bind(names[i]) };
+            lines.push((TPat::Case(0, (0..tys.len()).map(bind).collect()), base));
+        }
+        let parts = names.iter().zip(&tys).map(|(id, t)| TExpr { kind: TKind::Local(*id), ty: t.clone(), span });
+        let result = TExpr { kind: TKind::Case(0, parts.collect()), ty: ty.clone(), span };
+        Ok((TKind::Block(lines, Box::new(result)), ty))
     }
 
     /// A case's number, its type, and the types of its fields.
@@ -992,15 +1132,40 @@ impl Checker<'_> {
         if show.is_empty() { d } else { d.help(format!("it is `{name}({})`", show.join(", "))) }
     }
 
-    /// Works out the items of sequences whose type became known. At the end, unknown ones are taken to be lists.
-    fn settle_later(&mut self, end: bool) -> bool {
+    /// Works out the items and fields of what has a known type by now. With `guess`, takes the first unknown one to be a
+    /// list, or the type that has such a field.
+    fn settle_later(&mut self, mut guess: bool) -> bool {
         let mut any = false;
         for l in std::mem::take(&mut self.later) {
-            let item = match self.solver.shallow(&l.sequence) {
+            if let Some((field, span)) = &l.field {
+                if guess && matches!(self.solver.shallow(&l.of), Ty::Var(_)) {
+                    guess = false;
+                    match self.guess(field, *span) {
+                        Ok(ty) => _ = self.solver.unify(&l.of, &ty),
+                        Err(d) => {
+                            self.errors.push(d);
+                            continue;
+                        }
+                    }
+                }
+                match self.field(&l.of, field, *span) {
+                    Ok(None) => self.later.push(l),
+                    Ok(Some(ty)) => {
+                        any = true;
+                        if let Err(d) = self.expect(&l.item, &ty, *span) {
+                            self.errors.push(d);
+                        }
+                    }
+                    Err(d) => self.errors.push(d),
+                }
+                continue;
+            }
+            let item = match self.solver.shallow(&l.of) {
                 Ty::Bytes => Ty::I32,
                 Ty::List(t) => *t,
-                _ if end => {
-                    self.solver.unify(&l.sequence, &Ty::List(Box::new(l.item.clone())));
+                _ if guess => {
+                    guess = false;
+                    self.solver.unify(&l.of, &Ty::List(Box::new(l.item.clone())));
                     l.item.clone()
                 }
                 _ => {
@@ -1049,6 +1214,19 @@ impl Checker<'_> {
             }
             ExprKind::Bool(b) => (TKind::Bool(*b), Ty::Bool),
             ExprKind::Text(t) => (TKind::Text(t.as_slice().into()), Ty::Bytes),
+            ExprKind::Name { module: Some(of), name } if self.is_value(of, name, scope) => {
+                let at = Span::new(e.span.start, e.span.start + of.len());
+                let of = self.call(None, of, at, None, at, scope)?;
+                let end = Span::new(e.span.end - name.len(), e.span.end);
+                self.get(of, name, end)?
+            }
+            ExprKind::Field(of, name, at) => {
+                let of = self.expr(of, scope)?;
+                self.get(of, name, *at)?
+            }
+            ExprKind::Record { module, name, fields, base } => {
+                self.build((module.as_deref(), name), fields, base.as_deref(), e.span, scope)?
+            }
             ExprKind::Name { module, name } => {
                 return self.call(module.as_deref(), name, e.span, None, e.span, scope);
             }
@@ -1076,7 +1254,7 @@ impl Checker<'_> {
                 let sequence = self.expr_of(sequence, &want, scope)?;
                 let index = self.expr_of(index, &Ty::I32, scope)?;
                 let item = self.solver.fresh(Kind::Any);
-                self.later.push(Later { sequence: want, item: item.clone() });
+                self.later.push(Later { of: want, item: item.clone(), field: None });
                 self.settle_later(false);
                 (TKind::Index(Box::new(sequence), Box::new(index)), item)
             }
@@ -1183,8 +1361,45 @@ impl Checker<'_> {
         Ok(TExpr { kind, ty, span: e.span })
     }
 
+    /// Whether `of.name` is a field of a value, and not something of a module.
+    fn is_value(&self, of: &str, name: &str, scope: &Scope) -> bool {
+        let module = self.imports.iter().find(|i| i.0 == of);
+        match scope.names.iter().find(|n| n.0 == of) {
+            Some((_, _, ty, _)) => match self.solver.shallow(ty) {
+                Ty::Data(..) => true,
+                Ty::Var(_) => {
+                    !name.ends_with('!') && module.is_none_or(|m| !self.world.modules[m.1].exports.contains_key(name))
+                }
+                _ => module.is_none(),
+            },
+            None => module.is_none() && self.by_name.contains_key(of),
+        }
+    }
+
+    fn get(&mut self, of: TExpr, field: &str, span: Span) -> Res<(TKind, Ty)> {
+        let ty = match self.field(&of.ty, field, span)? {
+            Some(ty) => ty,
+            None => {
+                let item = self.solver.fresh(Kind::Any);
+                self.later.push(Later {
+                    of: of.ty.clone(),
+                    item: item.clone(),
+                    field: Some((field.to_string(), span)),
+                });
+                item
+            }
+        };
+        let fact = FnTy { params: None, result: ty.clone(), effect: false };
+        self.facts.push(Name { span, name: field.to_string(), ty: fact, of: Origin::Field });
+        Ok((TKind::Field(Box::new(of), field.to_string()), ty))
+    }
+
     fn meaning(&mut self, module: Option<&str>, name: &str, span: Span, call: bool, scope: &Scope) -> Res<Meaning> {
         if let Some(m) = module {
+            if scope.names.iter().any(|n| n.0 == m) && !self.imports.iter().any(|i| i.0 == m) {
+                return Err(Diag::error(span, format!("`{m}` is a value, and values don't have functions"))
+                    .help(format!("call a function with it: `{name}({m}, ...)`")));
+            }
             let found = self.find_module(m, span)?;
             if let Some(&id) = found.exports.get(name) {
                 let ty = self.world.fns[id].ty.clone();
@@ -1455,11 +1670,81 @@ impl Checker<'_> {
         self.finish_expr(&mut case.body, false);
     }
 
-    fn finish_pattern(&self, p: &mut TPat) {
+    /// Gives each field of a record a name of its own, so that it is kept, changed and dropped by itself.
+    fn finish_pattern(&mut self, p: &mut TPat) {
         match p {
+            TPat::Bind(id) => {
+                if let Some(ids) = self.split_name(*id) {
+                    *p = TPat::Case(0, ids.into_iter().map(TPat::Bind).collect());
+                    self.finish_pattern(p);
+                }
+            }
             TPat::Number(_, ty) => *ty = self.solver.finish(ty).unwrap(),
             TPat::Tuple(parts) | TPat::Or(parts) | TPat::Case(_, parts) | TPat::List(parts, _) => {
                 parts.iter_mut().for_each(|p| self.finish_pattern(p))
+            }
+            _ => {}
+        }
+    }
+
+    fn split_name(&mut self, id: LocalId) -> Option<Vec<LocalId>> {
+        let (name, ty, span) = self.locals[id].clone();
+        let Ty::Data(data, _, args) = self.known(&ty) else { return None };
+        let data = &self.world.datas[data];
+        if data.names.is_empty() || data.recursive {
+            return None;
+        }
+        let tys: Vec<Ty> = data.cases[0].1.iter().map(|t| t.with(&data.params, &args)).collect();
+        let ids: Vec<LocalId> = tys.iter().map(|t| self.local(&name, t, span)).collect();
+        self.split.insert(id, ids.clone());
+        Some(ids)
+    }
+
+    /// Takes the fields of a record apart, now that the types are known.
+    fn finish_record(&mut self, e: &mut TExpr) {
+        match &mut e.kind {
+            TKind::Local(id) => {
+                let Some(ids) = self.split.get(id).cloned() else { return };
+                let mut part = |id: LocalId| {
+                    let ty = self.known(&self.locals[id].1);
+                    let mut part = TExpr { kind: TKind::Local(id), ty, span: e.span };
+                    self.finish_record(&mut part);
+                    part
+                };
+                e.kind = TKind::Case(0, ids.into_iter().map(&mut part).collect());
+            }
+            TKind::Field(of, name) => {
+                let Ty::Data(data, ..) = of.ty else { unreachable!() };
+                let i = self.world.datas[data].names.iter().position(|n| n == name).unwrap();
+                if let TKind::Case(_, parts) = &mut of.kind
+                    && parts.iter().all(only_names)
+                {
+                    *e = parts.swap_remove(i);
+                    return;
+                }
+                let id = self.local("", &e.ty, e.span);
+                let mut parts = vec![TPat::Any; self.world.datas[data].names.len()];
+                parts[i] = TPat::Bind(id);
+                let mut pattern = TPat::Case(0, parts);
+                self.finish_pattern(&mut pattern);
+                let mut result = TExpr { kind: TKind::Local(id), ty: e.ty.clone(), span: e.span };
+                self.finish_record(&mut result);
+                let of = std::mem::replace(&mut **of, result.clone());
+                e.kind = TKind::Block(vec![(pattern, of)], Box::new(result));
+            }
+            TKind::Block(lines, _) => {
+                // `Ball(x = 1, ..old)` only uses the other fields of `old`.
+                for (pattern, value) in std::mem::take(lines) {
+                    match (pattern, value) {
+                        (TPat::Case(0, ps), TExpr { kind: TKind::Case(0, parts), .. })
+                            if parts.iter().all(only_names) =>
+                        {
+                            let used = ps.into_iter().zip(parts).filter(|(p, _)| !matches!(p, TPat::Any));
+                            lines.extend(used);
+                        }
+                        line => lines.push(line),
+                    }
+                }
             }
             _ => {}
         }
@@ -1475,7 +1760,9 @@ impl Checker<'_> {
         }
         match &mut e.kind {
             TKind::Match(_, cases) => cases.iter_mut().for_each(|c| self.finish_case(c)),
-            TKind::Block(bindings, _) => bindings.iter_mut().for_each(|(p, _)| self.finish_pattern(p)),
+            TKind::Block(bindings, _) => {
+                bindings.iter_mut().for_each(|(p, _)| self.finish_pattern(p));
+            }
             TKind::Lambda(l) => {
                 let l = Rc::make_mut(l);
                 l.ty = l.ty.map(&mut |t| self.known(t));
@@ -1491,6 +1778,16 @@ impl Checker<'_> {
         }
         let call = matches!(e.kind, TKind::Call(..) | TKind::CallLocal(..));
         e.each_child(&mut |c| self.finish_expr(c, call));
+        self.finish_record(e);
+    }
+}
+
+/// Whether an expression is a name, or a record of names.
+fn only_names(e: &TExpr) -> bool {
+    match &e.kind {
+        TKind::Local(_) => true,
+        TKind::Case(_, parts) => parts.iter().all(only_names),
+        _ => false,
     }
 }
 

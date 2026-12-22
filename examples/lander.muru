@@ -6,16 +6,15 @@ import std/list
 
 type State = Flying | Landed | Crashed
 
-# Position, speed, fuel and how it goes
-type Game = ((f64, f64), (f64, f64), f64, State)
+type Game = Game(x : f64, y : f64, vx : f64, vy : f64, fuel : f64, state : State)
 
 main! = game.play!(start, step, draw!)
 
 start : Game
-start = ((0.2, 0.1), (0.0015, 0), 1, Flying)
+start = Game(x = 0.2, y = 0.1, vx = 0.0015, vy = 0, fuel = 1, state = Flying)
 
 step : (Game, i32) -> Game
-step(((x, y), (vx, vy), fuel, Flying), keys) =
+step(Game(x, y, vx, vy, fuel, Flying), keys) =
   power = if fuel > 0 then 1.0 else 0.0
   side = game.across(keys) * power
   up = if game.held(keys, game.up) then power else 0
@@ -23,7 +22,7 @@ step(((x, y), (vx, vy), fuel, Flying), keys) =
   new_vy = vy + 0.00003 - up * 0.00009
   spent = (abs(side) + up * 2) * 0.0012
   state = if y + 0.035 < ground(x) then Flying else verdict(x, vx, vy)
-  ((x + new_vx, y + new_vy), (new_vx, new_vy), max(0, fuel - spent), state)
+  Game(x = x + new_vx, y = y + new_vy, vx = new_vx, vy = new_vy, fuel = max(0, fuel - spent), state = state)
 step(_, keys) if game.held(keys, game.space) = start
 step(over, _) = over
 
@@ -34,14 +33,14 @@ verdict(_, _, _) = Crashed
 ground(x) if abs(x - 0.75) < 0.08 = 0.85
 ground(x) = 0.78 + noise.cloudy(x * 9, 4, 4) * 0.2
 
-draw!(((x, y), _, fuel, state)) =
+draw!(ship) =
   canvas.clear!((0.04, 0.05, 0.09))
   list.each!(list.range(0, 60), star!)
   list.each!(list.range(0, 200), slice!)
   canvas.box!(0.67, 0.845, 0.16, 0.008, (0.95, 0.6, 0.2))
-  canvas.box!(0.02, 0.02, fuel * 0.3, 0.015, (0.4, 0.75, 0.5))
-  craft!(x, y, hull(state))
-  message!(state)
+  canvas.box!(0.02, 0.02, ship.fuel * 0.3, 0.015, (0.4, 0.75, 0.5))
+  craft!(ship.x, ship.y, hull(ship.state))
+  message!(ship.state)
 
 star!(n) = canvas.disc!(noise.random(n, 1), noise.random(n, 2) * 0.8, 0.0015, (0.9, 0.9, 0.8))
 

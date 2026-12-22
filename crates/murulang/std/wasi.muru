@@ -147,7 +147,7 @@ locate!(path) =
     None -> opened!(3, path, None)
     found -> found
 
-# The folder with the longest name that the path starts with
+# The folder with the longest name that the path starts with, and goes on after
 opened! : (i32, bytes, Option((i32, bytes))) -> Option((i32, bytes))
 opened!(fd, path, best) =
   if fd_prestat_get!(fd, scratch) != 0 then
@@ -163,6 +163,8 @@ opened!(fd, path, best) =
 
 shorter : (bytes, Option((i32, bytes))) -> bool
 shorter(_, None) = true
+# A folder can't be made or removed from inside, so one that is around it is better.
+shorter(".", _) = false
 shorter(rest, Some((_, other))) = len(rest) < len(other)
 
 # Without a slash at the end

@@ -97,15 +97,19 @@ impl Runner {
     pub fn command(&self, out: &murulang::Output, args: &[&str], input: &[u8], folder: &std::path::Path) -> Ran {
         use wasmtime_wasi::p2::pipe::{MemoryInputPipe, MemoryOutputPipe};
         let (stdout, stderr) = (MemoryOutputPipe::new(1 << 24), MemoryOutputPipe::new(1 << 20));
-        let wasi = wasmtime_wasi::WasiCtxBuilder::new()
-            .args(&[&["test"], args].concat())
+        let mut wasi = wasmtime_wasi::WasiCtxBuilder::new();
+        wasi.args(&[&["test"], args].concat())
             .env("PWD", "/")
             .stdin(MemoryInputPipe::new(input.to_vec()))
             .stdout(stdout.clone())
             .stderr(stderr.clone())
             .preopened_dir(folder, "/", wasmtime_wasi::FsPerms::ReadWrite)
-            .unwrap()
-            .build_p1();
+            .unwrap();
+        // A second folder that is open at the start, inside of the first
+        if folder.join("open").is_dir() {
+            wasi.preopened_dir(folder.join("open"), "/open", wasmtime_wasi::FsPerms::ReadWrite).unwrap();
+        }
+        let wasi = wasi.build_p1();
         let module = Module::new(&self.0, &out.wasm).unwrap_or_else(|e| panic!("invalid module: {e:?}\n{}", out.wat()));
         let mut linker = wasmtime::Linker::new(&self.0);
         wasmtime_wasi::p1::add_to_linker_sync(&mut linker, |s| s).unwrap();

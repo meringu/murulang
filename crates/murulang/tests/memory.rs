@@ -167,7 +167,7 @@ fn exit_codes_and_stops() {
 #[test]
 fn files() {
     let folder = std::env::temp_dir().join(format!("murulang-files-{}", std::process::id()));
-    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::create_dir_all(folder.join("open")).unwrap();
     let source = "import std/file\nimport std/io\nimport std/list\nimport std/bytes
 main! =
   say!(\"make\", file.make_folder!(\"d\"))
@@ -190,10 +190,14 @@ main! =
   say!(\"c\", file.remove!(\"d/c\"))
   say!(\"gone\", file.remove!(\"d/c\"))
   say!(\"folder\", file.remove_folder!(\"d\"))
+  say!(\"inside\", file.write!(\"/open/a\", \"one\"))
+  say!(\"inside\", file.remove!(\"open/a\"))
+  say!(\"itself\", file.remove_folder!(\"/open\"))
+  say!(\"itself\", file.make_folder!(\"open\"))
 say!(what, Ok(())) = io.print!(what ++ \"\\n\")
 say!(what, Error(why)) = io.print!(what ++ \": \" ++ why ++ \"\\n\")
 ";
-    let want = "make\nagain: File exists\nwrite\nappend\nmove\nother\none two\nb.txt c\n100000\nfull: Directory not empty\nb\nc\ngone: No such file or directory\nfolder\n";
+    let want = "make\nagain: File exists\nwrite\nappend\nmove\nother\none two\nb.txt c\n100000\nfull: Directory not empty\nb\nc\ngone: No such file or directory\nfolder\ninside\ninside\nitself\nitself\n";
     for optimise in [false, true] {
         let got = Runner::new().command(&compile(source, optimise), &[], b"", &folder);
         assert_eq!(got, Ran { code: 0, out: want.into(), err: String::new() });

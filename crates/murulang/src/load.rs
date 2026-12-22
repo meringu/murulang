@@ -14,7 +14,7 @@ pub struct Loader<'f> {
     files: Files<'f>,
     pub world: World,
     /// The modules read so far, by their path.
-    done: HashMap<String, usize>,
+    pub done: HashMap<String, usize>,
     /// Those being read, to notice files that import each other.
     open: Vec<String>,
     pub sources: HashMap<String, String>,

@@ -33,9 +33,96 @@ enum Op {
     Int(i64),
     One(u16, Reg),
     Two(u16, Reg, Reg),
+    /// A function of `std/math`; the second operand is only for `atan2`.
+    Curve(Curve, Reg, Reg),
     /// The second if the first isn't 0, otherwise the third.
     Choose(Reg, Reg, Reg),
     Outside(u32, [Reg; 3]),
+}
+
+/// Functions that a graphics card has too. The library works them out in many small steps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Curve {
+    Sin,
+    Cos,
+    Atan,
+    Atan2,
+    Exp,
+    Log,
+}
+
+/// Their names in `std/math`.
+pub(crate) const CURVES: [(&str, Curve); 6] = [
+    ("sin", Curve::Sin),
+    ("cos", Curve::Cos),
+    ("atan", Curve::Atan),
+    ("atan2", Curve::Atan2),
+    ("exp", Curve::Exp),
+    ("log", Curve::Log),
+];
+
+impl Curve {
+    fn at(self, x: f64, y: f64) -> f64 {
+        match self {
+            Curve::Sin => x.sin(),
+            Curve::Cos => x.cos(),
+            Curve::Atan => x.atan(),
+            Curve::Atan2 => x.atan2(y),
+            Curve::Exp => x.exp(),
+            Curve::Log => x.ln(),
+        }
+    }
+
+    /// How fast it changes with each operand.
+    fn rates(self, x: f64, y: f64) -> (f64, f64) {
+        match self {
+            Curve::Sin => (x.cos(), 0.0),
+            Curve::Cos => (-x.sin(), 0.0),
+            Curve::Atan => (1.0 / (1.0 + x * x), 0.0),
+            Curve::Atan2 => (y / (x * x + y * y), -x / (x * x + y * y)),
+            Curve::Exp => (x.exp(), 0.0),
+            Curve::Log => (1.0 / x, 0.0),
+        }
+    }
+
+    fn range(self, a: Range, b: Range) -> Range {
+        use std::f64::consts::{FRAC_PI_2, PI, TAU};
+        // Room for the last digit, which doesn't always go up when the operand does
+        let wider = |r: Range| Range::new(r.low - 1e-15 * r.low.abs(), r.high + 1e-15 * r.high.abs());
+        match self {
+            Curve::Cos => Curve::Sin.range(Range::new(a.low + FRAC_PI_2, a.high + FRAC_PI_2), b),
+            Curve::Sin => {
+                // Large angles lose the digits that tell where they are in a turn.
+                if !(a.high - a.low < TAU && a.low.abs().max(a.high.abs()) < 1e6) {
+                    return Range::new(-1.0, 1.0);
+                }
+                let passes = |top: f64| ((a.high - top) / TAU).floor() >= ((a.low - top) / TAU).ceil();
+                let (x, y) = (a.low.sin(), a.high.sin());
+                let low = if passes(-FRAC_PI_2) { -1.0 } else { x.min(y) - 1e-9 };
+                let high = if passes(FRAC_PI_2) { 1.0 } else { x.max(y) + 1e-9 };
+                Range::new(low.max(-1.0), high.min(1.0))
+            }
+            // Behind the origin the angle jumps from pi to -pi.
+            Curve::Atan2 if b.low <= 0.0 && a.has(0.0) => Range::new(-PI, PI),
+            Curve::Atan2 => {
+                wider(Range::of(&[a.low.atan2(b.low), a.low.atan2(b.high), a.high.atan2(b.low), a.high.atan2(b.high)]))
+            }
+            Curve::Log if a.low <= 0.0 => Range::ANY,
+            _ => wider(Range::of(&[self.at(a.low, 0.0), self.at(a.high, 0.0)])),
+        }
+    }
+
+    fn glsl(self, a: &str, b: &str) -> String {
+        match self {
+            Curve::Sin => format!("sin({a})"),
+            Curve::Cos => format!("cos({a})"),
+            Curve::Atan => format!("atan({a})"),
+            // GLSL leaves the angle of (0, 0) open.
+            Curve::Atan2 => format!("{a} == 0.0 && {b} == 0.0 ? 0.0 : atan({a}, {b})"),
+            Curve::Exp => format!("exp({a})"),
+            Curve::Log => format!("log({a})"),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -168,7 +255,17 @@ impl Build<'_> {
         match f.name.as_str() {
             "dup!" | "release!" | "free!" => return Ok(vec![]),
             "fits!" => return Ok(vec![self.push(Op::Int(0))?]),
-            _ => {}
+            name => {
+                if let Some((_, curve)) = CURVES.iter().find(|c| name.strip_suffix('!') == Some(c.0)) {
+                    let (a, b) = (args[0], args.get(1).copied().unwrap_or(args[0]));
+                    return Ok(vec![match (self.known(a), self.known(b)) {
+                        (Some(Op::Real(x)), Some(Op::Real(y))) => {
+                            self.push(Op::Real(curve.at(f64::from_bits(x), f64::from_bits(y)).to_bits()))?
+                        }
+                        _ => self.push(Op::Curve(*curve, a, b))?,
+                    }]);
+                }
+            }
         }
         self.depth += 1;
         let mut locals = args;
@@ -416,7 +513,7 @@ fn each_input(op: &mut Op, mut f: impl FnMut(&mut Reg)) {
     match op {
         Op::Input(_) | Op::Real(_) | Op::Int(_) => {}
         Op::One(_, a) => f(a),
-        Op::Two(_, a, b) => [a, b].into_iter().for_each(f),
+        Op::Two(_, a, b) | Op::Curve(_, a, b) => [a, b].into_iter().for_each(f),
         Op::Choose(a, b, c) => [a, b, c].into_iter().for_each(f),
         Op::Outside(_, p) => p.iter_mut().for_each(f),
     }
@@ -544,6 +641,7 @@ impl Tape {
                 Op::Int(n) => n as f64,
                 Op::One(o, a) => apply(o, v[a as usize], 0.0),
                 Op::Two(o, a, b) => apply(o, v[a as usize], v[b as usize]),
+                Op::Curve(c, a, b) => c.at(v[a as usize], v[b as usize]),
                 Op::Choose(c, a, b) => v[if v[c as usize] != 0.0 { a } else { b } as usize],
                 Op::Outside(i, p) => outside.distance(i as usize, p.map(|r| v[r as usize])).0,
             };
@@ -583,6 +681,11 @@ impl Tape {
                     add(a, x);
                     add(b, y);
                 }
+                Op::Curve(c, a, b) => {
+                    let (x, y) = c.rates(v[a as usize], v[b as usize]);
+                    add(a, x);
+                    add(b, y);
+                }
                 Op::Choose(c, a, b) => add(if v[c as usize] != 0.0 { a } else { b }, 1.0),
                 Op::Outside(n, p) => {
                     let (_, d) = outside.distance(n as usize, p.map(|r| v[r as usize]));
@@ -614,6 +717,7 @@ impl Tape {
                 Op::Int(n) => *to = [n as f64; LANES],
                 Op::One(o, a) => lanes1(o, &done[a as usize], to),
                 Op::Two(o, a, b) => lanes2(o, &done[a as usize], &done[b as usize], to),
+                Op::Curve(c, a, b) => zip(&done[a as usize], &done[b as usize], to, |x, y| c.at(x, y)),
                 Op::Choose(c, a, b) => {
                     let (c, a, b) = (&done[c as usize], &done[a as usize], &done[b as usize]);
                     (0..LANES).for_each(|i| to[i] = if c[i] != 0.0 { a[i] } else { b[i] });
@@ -640,6 +744,7 @@ impl Tape {
                 Op::Real(b) => Range::at(f64::from_bits(b)),
                 Op::Int(n) => Range::at(n as f64),
                 Op::One(o, a) => range1(o, get(a)),
+                Op::Curve(c, a, b) => c.range(get(a), get(b)),
                 Op::Two(o, a, b) => {
                     let (x, y) = (get(a), get(b));
                     match op::info(o).name {
@@ -738,6 +843,7 @@ impl Tape {
                 }
                 Op::One(o, a) => (is_float(op::info(o).result), glsl_op(o, get(a), "")?, false),
                 Op::Two(o, a, b) => (is_float(op::info(o).result), glsl_op(o, get(a), get(b))?, false),
+                Op::Curve(c, a, b) => (true, c.glsl(get(a), get(b)), false),
                 Op::Choose(c, a, b) => (real[a as usize], format!("{} != 0 ? {} : {}", get(c), get(a), get(b)), false),
                 Op::Outside(n, [x, y, z]) => {
                     (true, format!("outside({n}, vec3({}, {}, {}))", get(x), get(y), get(z)), false)

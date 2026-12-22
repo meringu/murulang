@@ -365,3 +365,57 @@ fn lists_of_constants_are_unrolled() {
         assert_eq!(s.distance([100.0, 0.0, 0.0], &values(&s), &Nothing), want, "{body}");
     }
 }
+
+#[test]
+fn functions_of_math_are_one_step() {
+    // In a file that is imported too, and beside a function with the same name.
+    let body = "mine = sin(x)\n  ring = solid.sphere(solid.around(p, 5), math.exp(z / 9))\n  \
+                min(ring, math.sin(x) + math.cos(y / 2) + math.log(x * x + 1) + math.atan2(y, z) + math.atan(z) + mine)";
+    let s = model(body, "sin(a) = a * 100\n");
+    assert!(s.tape.len() < 80, "{}", s.tape.len());
+    let glsl = s.tape.glsl().unwrap();
+    for name in ["sin(", "cos(", "log(", "atan(", "exp("] {
+        assert!(glsl.contains(name), "{name} in {glsl}");
+    }
+    let k = values(&s);
+    for [x, y, z] in scattered(200) {
+        let (d, slopes) = s.slopes([x, y, z], &k, &Nothing);
+        let sum = x.sin() + (y / 2.0).cos() + (x * x + 1.0).ln() + y.atan2(z) + z.atan() + 100.0 * x;
+        let step = std::f64::consts::TAU / 5.0;
+        let angle = y.atan2(x);
+        let (part, out) = (angle - (angle / step).round_ties_even() * step, x.hypot(y));
+        let q = [out * part.cos(), out * part.sin(), z];
+        let ball = q.iter().map(|c| c * c).sum::<f64>().sqrt() - (z / 9.0).exp();
+        assert!((d - ball.min(sum)).abs() < 1e-9, "{d}, not {}", ball.min(sum));
+        for i in 0..3 {
+            let mut p = [x, y, z];
+            p[i] += 1e-6;
+            let rate = (s.distance(p, &k, &Nothing) - d) / 1e-6;
+            assert!((rate - slopes[i]).abs() < 1e-3 * (1.0 + rate.abs()), "{rate}, not {}", slopes[i]);
+        }
+    }
+}
+
+#[test]
+fn ranges_of_curves_hold() {
+    for body in
+        ["math.sin(x)", "math.cos(x * 3)", "math.atan2(x, y)", "math.atan(x / y)", "math.exp(x)", "math.log(x + 9)"]
+    {
+        let s = model(body, "");
+        let k = values(&s);
+        for (i, middle) in scattered(300).into_iter().enumerate() {
+            let half = [0.01, 0.3, 2.0, 6.0][i % 4];
+            let inputs = middle.iter().map(|m| Range::new(m - half, m + half));
+            let inputs: Vec<Range> = inputs.chain(k.iter().map(|k| Range::new(*k, *k))).collect();
+            let (range, _) = s.tape.region(&inputs, &Nothing);
+            for q in scattered(50) {
+                let p: [f64; 3] = std::array::from_fn(|i| middle[i] + q[i] / 12.0 * half);
+                let d = s.distance(p, &k, &Nothing);
+                assert!(
+                    d.is_nan() || (range.low - 1e-12 <= d && d <= range.high + 1e-12),
+                    "{body} at {p:?}: {d} in {range:?}"
+                );
+            }
+        }
+    }
+}

@@ -6,7 +6,7 @@ use crate::ast::{Expr, ExprKind, Number, Pattern, PatternKind, Program};
 use crate::check::{self, Source, TCase, TExpr, TKind};
 use crate::diag::{Diag, Span};
 use crate::load::{Files, Loader};
-use crate::tape::{MARK, Outside, Tape};
+use crate::tape::{CURVES, MARK, Outside, Tape};
 use crate::types::Ty;
 use crate::wasm::ValTy;
 use crate::{lower, parser};
@@ -55,6 +55,7 @@ pub fn compile(source: &str, files: Files) -> Result<Shape, Vec<Diag>> {
         return Err(errors);
     }
     let labels = Labels::new(&program, &loader.sources).all();
+    let math = loader.done.get("std/math").copied();
     let mut world = loader.world;
     let (root, _) = check::check(&program, "", &mut world, &imports, false).0?;
     let place = program.equations.iter().find(|e| e.name == "shape").map(|e| e.span).unwrap_or_default();
@@ -67,6 +68,10 @@ pub fn compile(source: &str, files: Files) -> Result<Shape, Vec<Diag>> {
             Diag::error(place, "a model needs the function `shape`")
                 .help("add `export shape : (f64, f64, f64) -> f64`, the distance from a point to the surface"),
         ]);
+    }
+    // The tape does these in one step. A program can't write a name with a `!`, so its own `sin` is still its own.
+    for f in world.fns.iter_mut().filter(|f| Some(f.module) == math && CURVES.iter().any(|c| c.0 == f.name)) {
+        f.name.push('!');
     }
     let mut taker = Taker { knobs: vec![], labels };
     for f in world.fns.iter_mut().filter(|f| f.module == root) {

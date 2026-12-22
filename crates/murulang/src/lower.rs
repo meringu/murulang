@@ -97,19 +97,7 @@ fn text(t: &Ty) -> bool {
 
 /// An error, with the place in the main file that led to it.
 pub fn lower(world: &World, root: usize) -> Result<Lowered, Diag> {
-    let mut b = Builder {
-        world,
-        funcs: Vec::new(),
-        made: HashMap::new(),
-        todo: Vec::new(),
-        lambdas: HashMap::new(),
-        placed: world.linked.iter().map(|m| vec![None; m.funcs.len()]).collect(),
-        data: Vec::new(),
-        layouts: RefCell::new(HashMap::new()),
-        mentions: HashMap::new(),
-        error: None,
-        root,
-    };
+    let mut b = Builder::new(world, root);
     for (id, f) in world.fns.iter().enumerate().filter(|(_, f)| f.module == root && f.exported) {
         if f.name == "main!" {
             b.start(id);
@@ -130,6 +118,15 @@ pub fn lower(world: &World, root: usize) -> Result<Lowered, Diag> {
     match b.error {
         Some(e) => Err(e),
         None => Ok(Lowered { funcs: b.funcs, data: b.data, data_start: DATA }),
+    }
+}
+
+/// The values that carry a type, without the number of the case.
+pub fn slots(world: &World, ty: &Ty) -> Vec<ValTy> {
+    let b = Builder::new(world, 0);
+    match ty {
+        Ty::Data(id, ..) if !world.datas[*id].recursive => b.layout(ty).slots.clone(),
+        ty => b.flatten(ty),
     }
 }
 
@@ -204,6 +201,22 @@ fn nothing() -> E {
 }
 
 impl<'a> Builder<'a> {
+    fn new(world: &'a World, root: usize) -> Self {
+        Builder {
+            world,
+            funcs: Vec::new(),
+            made: HashMap::new(),
+            todo: Vec::new(),
+            lambdas: HashMap::new(),
+            placed: world.linked.iter().map(|m| vec![None; m.funcs.len()]).collect(),
+            data: Vec::new(),
+            layouts: RefCell::new(HashMap::new()),
+            mentions: HashMap::new(),
+            error: None,
+            root,
+        }
+    }
+
     fn fail(&mut self, span: Span, message: String, help: &str) {
         self.error.get_or_insert(Diag::error(span, message).help(help));
     }

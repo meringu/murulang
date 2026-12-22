@@ -1,7 +1,7 @@
 # Learn Murulang
 
-Murulang is a small functional language that compiles to WebAssembly. You describe what a value is, as a set of
-equations, and the compiler turns them into a module of a few hundred bytes that a web page can call.
+Murulang is a small functional language that compiles to WebAssembly. You write functions as
+equations. The compiler turns them into a WebAssembly file, which can run as a command or in a web page.
 
 This page goes through the whole language. Every program on it opens in the playground, where you can change it.
 
@@ -35,8 +35,8 @@ factorial(0) = 1
 factorial(n) = n * factorial(n - 1)
 ```
 
-Read it as two facts: the factorial of 0 is 1, and the factorial of any other `n` is `n` times the factorial of the number
-before it. The `0` and the `n` are **patterns**. A number matches itself, and a name matches anything.
+Read it as two facts: the factorial of 0 is 1, and the factorial of any other `n` is `n` times the factorial of the
+number before it. The `0` and the `n` are **patterns**. A number matches itself, and a name matches anything.
 
 Add `if` and a condition for cases that a pattern can't express. This is a **guard**.
 
@@ -161,7 +161,7 @@ divide(a, b) = (a / b, a % b)
 
 `type` gives a type a shorter name:
 
-```muru = (4.0, 6.0)
+```muru = (4, 6)
 type Point = (f64, f64)
 
 main = add((1, 2), (3, 4))
@@ -170,7 +170,7 @@ add : (Point, Point) -> Point
 add((ax, ay), (bx, by)) = (ax + bx, ay + by)
 ```
 
-Tuples cost nothing. They never exist in memory; their parts travel as separate values.
+A tuple takes no memory: the compiler passes its parts as separate values.
 
 ## Pipes
 
@@ -183,62 +183,199 @@ add(a, b) = a + b
 times(a, b) = a * b
 ```
 
+## Text
+
+Text goes in double quotes. `++` joins two texts, and `len` counts the bytes.
+
+```muru = "Kia ora, Ana!"
+main = greet("Ana")
+
+greet(name) = "Kia ora, " ++ name ++ "!"
+```
+
+The type of text is `bytes`: a row of bytes, usually in UTF-8. `text[0]` is the first
+byte as a number, and `'a'` is the number of the letter a. A text can also be a pattern, with the rest of it named:
+
+```muru = "verbose"
+main = option("--verbose")
+
+option("--" ++ name) = name
+option(_) = "not an option"
+```
+
+## Lists
+
+A list holds any number of values of one type. Its patterns take it apart from the front: `[]` is the empty list, and
+`[first, ..rest]` is one with at least one item.
+
+```muru = 10
+main = sum([1, 2, 3, 4])
+
+sum([]) = 0
+sum([first, ..rest]) = first + sum(rest)
+```
+
+`++` joins lists, `len` counts their items, and `list[0]` is the first one. Lists never change either: joining gives a
+new list. If the program doesn't use the old one again, the new items go into its memory and nothing is copied, so
+adding items one by one is fast.
+
 ## Using libraries
 
-`import` makes the functions of another module available, under a name of your choice.
+`import` makes the functions of another file available. This one comes with Murulang:
 
 ```muru = 1024
-import math from "math.wasm"
+import std/math
 
 main = math.pow(2, 10)
 ```
 
-Five [libraries](/libraries.html) come with the language: `math`, `vec`, `color`, `noise` and `solid`. They are WebAssembly
-modules written in Murulang, and you can make your own the same way. The compiler reads the types of the functions from
-the module, so a wrong argument is an error in your program before it ever runs.
+There are [libraries](/libraries.html) for mathematics, text, lists, files, time and more. A file of your own goes in
+quotes, as in `import "shapes.muru"`.
+
+## Functions as arguments
+
+A function can take another function. `list.map` calls the one you give it for every item:
+
+```muru = "ANA, BEN"
+import std/bytes
+import std/list
+
+main = bytes.join(list.map(["Ana", "Ben"], bytes.upper), ", ")
+```
+
+`x => ...` is a function without a name, for when it is only needed once. It can use the names around it.
+
+```muru = 3
+import std/list
+
+main = above([4, 8, 15, 16], 5)
+
+above(numbers, limit) = len(list.filter(numbers, n => n > limit))
+```
+
+## Types with cases
+
+`type` can also list the forms that a value takes. Each case has a name with a capital letter, and can hold values.
+
+```muru = 15
+type Shape = Circle(f64) | Box(f64, f64) | Nothing
+
+main = area(Box(3, 5))
+
+area : Shape -> f64
+area(Circle(radius)) = 3.14159 * radius * radius
+area(Box(width, height)) = width * height
+area(Nothing) = 0
+```
+
+Leave one out, and the compiler says which.
+
+Two such types are always there. `Option(a)` is `Some(value)` or `None`, for a value that may be missing. `Result(a)` is
+`Ok(value)` or `Error(message)`, for work that can fail. A `match` has to cover both cases:
+
+```muru = "not a number"
+import std/bytes
+
+main = double("4x")
+
+double(text) =
+  match bytes.to_int(text)
+    Some(n) -> bytes.from_int(n * 2)
+    None -> "not a number"
+```
+
+## Doing things
+
+So far, every function has only worked out a value. A function that does something, such as printing or reading a file,
+has a name that ends in `!`. A program that does things starts at `main!`.
+
+```muru prints = Hello!\nHow are you?
+import std/io
+
+main! =
+  io.print!("Hello!\n")
+  io.print!("How are you?\n")
+```
+
+The lines of the block run from top to bottom. `io.print!` has no result to give, so it gives `()`. When a
+line gives something else, name it, or write `_ = ` in front to say that you don't need it.
+
+Only a function with a `!` may use another one with a `!`. So a function without a `!` always gives the same
+answer for the same arguments, and never prints or changes a file.
+
+```muru error
+import std/io
+
+main = double(2)
+
+double(n) =
+  io.print!("doubling\n")
+  n * 2
+```
+
+`main!(args)` gets what is typed after the program's name. This one prints a file, or says what went wrong:
+
+```muru
+import std/file
+import std/io
+
+main!([name]) =
+  match file.read!(name)
+    Ok(text) -> io.print!(text)
+    Error(why) -> io.warn!(name ++ ": " ++ why)
+main!(_) = io.warn!("which file?")
+```
+
+Save it as `show.muru` and run it with `muru run show.muru notes.txt`. The playground has no files, so
+there it can only warn.
 
 ## Pictures
 
-A picture is a function too. Export a function called `pixel` that takes a position and gives a colour, and the playground
-calls it once for every point. `x` goes from 0 at the left to 1 at the right, and `y` from 0 at the top to 1 at the
-bottom. The colour is red, green and blue, each from 0 to 1.
+The library `std/browser` draws on a web page. The playground also has a file called `canvas.muru`, written in Murulang
+with `std/browser`, which makes pictures shorter to write. You can open it and read it like the other examples.
+`canvas.picture!` wants a function that takes a position and gives a colour, and calls it once for every point. `x` goes from 0 at the left to 1 at the right, and `y`
+from 0 at the top to 1 at the bottom. The colour is red, green and blue, each from 0 to 1.
 
 ```muru live
-export pixel : (f64, f64) -> (f64, f64, f64)
-pixel(x, y) = (x, y, 0.5)
-```
+import "canvas.muru"
 
-`export` makes a function callable from outside the module. An exported function always needs its type written down.
+main! = canvas.picture!((x, y) => (x, y, 0.5))
+```
 
 To draw a shape, ask whether the point is inside it:
 
 ```muru live
-export pixel : (f64, f64) -> (f64, f64, f64)
-pixel(x, y) if inside(x - 0.5, y - 0.5, 0.3) = (1, 0.8, 0.2)
-pixel(_, _) = (0.1, 0.2, 0.35)
+import "canvas.muru"
+
+main! = canvas.picture!(sun)
+
+sun(x, y) if inside(x - 0.5, y - 0.5, 0.3) = (1, 0.8, 0.2)
+sun(_, _) = (0.1, 0.2, 0.35)
 
 inside(x, y, radius) = x * x + y * y < radius * radius
 ```
 
-Add a third parameter and the picture moves. It is the time in seconds.
+`canvas.animate!` gives the function the time in seconds as well, and the picture moves.
 
 ```muru live
-import color from "color.wasm"
-import math from "math.wasm"
+import "canvas.muru"
+import "color.muru"
+import std/math
 
-export pixel : (f64, f64, f64) -> (f64, f64, f64)
-pixel(x, y, time) =
+main! = canvas.animate!(rings)
+
+rings(x, y, time) =
   distance = math.hypot(x - 0.5, y - 0.5)
   wave = math.sin(distance * 40 - time * 4)
   color.hsv(distance + time / 10, 0.6, 0.6 + wave * 0.3)
 ```
 
-Nothing is remembered between one point and the next, or between frames. The colour depends only on the arguments. That is
-also what makes it quick: the playground can work on many rows at the same time.
+`rings` has no `!`: its colour depends only on its arguments. So the playground can calculate several rows of the
+picture at the same time, one on each processor core.
 
 ## Where next
 
 - Change some of the [examples](/examples.html).
 - Make sounds and games with the [playground guide](/playground.html).
 - Look up a rule in the [language reference](/reference.html).
-- Put a program [on your own page](/javascript.html).
+- Run programs [on your own page or as commands](/javascript.html).

@@ -1,42 +1,57 @@
-//! Names, types and missing cases. Turns the syntax tree into a typed one.
+//! Names, types, effects and missing cases. Turns the syntax tree into a typed one.
 
 use crate::ast::*;
 use crate::cases;
 use crate::diag::{Diag, Span};
-use crate::types::{FnTy, Kind, Solver, Ty};
+use crate::types::{Data, FnTy, Kind, Solver, Ty};
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 type Res<T> = Result<T, Diag>;
 
 pub type LocalId = usize;
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum FnRef {
-    Own(usize),
-    /// Module index and export name.
-    Import(usize, String),
-}
+/// A place in `World::fns`.
+pub type DefId = usize;
 
 #[derive(Debug, Clone)]
 pub struct TExpr {
     pub kind: TKind,
     pub ty: Ty,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone)]
 pub enum TKind {
     Number(Number),
     Bool(bool),
+    Text(Rc<[u8]>),
     Local(LocalId),
-    Call(FnRef, Vec<TExpr>),
+    /// The types are those chosen for the function's type parameters.
+    Call(DefId, Vec<Ty>, Vec<TExpr>),
+    /// Calls a function that was passed as an argument.
+    CallLocal(LocalId, Vec<TExpr>),
+    /// A function as an argument.
+    Function(DefId, Vec<Ty>),
+    Lambda(Rc<Lambda>),
     Builtin(&'static str, Vec<TExpr>),
     Negate(Box<TExpr>),
     Not(Box<TExpr>),
     Binary(&'static str, Box<TExpr>, Box<TExpr>),
     If(Box<TExpr>, Box<TExpr>, Box<TExpr>),
-    Match(Vec<TExpr>, Vec<TCase>),
+    Match(Box<TExpr>, Vec<TCase>),
     Block(Vec<(TPat, TExpr)>, Box<TExpr>),
     Tuple(Vec<TExpr>),
+    List(Vec<TExpr>),
+    Index(Box<TExpr>, Box<TExpr>),
+    /// The number of the case, and its fields.
+    Case(usize, Vec<TExpr>),
+}
+
+#[derive(Debug, Clone)]
+pub struct Lambda {
+    /// One case, so that its parameters are matched like a function's.
+    pub case: TCase,
+    pub ty: FnTy,
 }
 
 #[derive(Debug, Clone)]
@@ -54,25 +69,59 @@ pub enum TPat {
     Number(Number, Ty),
     Bool(bool),
     Tuple(Vec<TPat>),
+    /// Bytes that start with the text. Without a rest, they are the text.
+    Text(Rc<[u8]>, Option<Box<TPat>>),
+    /// The first items of a list or bytes. Without a rest, they are all.
+    List(Vec<TPat>, Option<Box<TPat>>),
+    Case(usize, Vec<TPat>),
     Or(Vec<TPat>),
 }
 
-pub struct TFn {
+pub enum Source {
+    /// The parameters are the matched values.
+    Cases(Vec<TCase>),
+    Host {
+        module: String,
+        field: String,
+    },
+    /// From a compiled module, a place in `World::linked`.
+    Linked {
+        module: usize,
+        name: String,
+    },
+}
+
+pub struct FnDef {
     pub name: String,
+    pub module: usize,
     pub ty: FnTy,
     pub exported: bool,
-    /// The parameters are the matched values: `Local(0)`, `Local(1)`, ...
-    pub cases: Vec<TCase>,
+    pub source: Source,
 }
 
-pub struct ModuleTypes {
-    pub name: String,
-    pub exports: HashMap<String, FnTy>,
+#[derive(Debug, Clone)]
+pub enum TypeDef {
+    Alias(Vec<u8>, Ty),
+    Data(usize),
 }
 
-pub struct Checked {
-    pub fns: Vec<TFn>,
-    pub warnings: Vec<Diag>,
+#[derive(Default)]
+pub struct Module {
+    /// As it was imported.
+    pub file: String,
+    pub exports: HashMap<String, DefId>,
+    pub types: HashMap<String, TypeDef>,
+    /// The type and number of each case.
+    pub cases: HashMap<String, (usize, usize)>,
+}
+
+/// Every module of a program. The first one has the names that need no import.
+#[derive(Default)]
+pub struct World {
+    pub datas: Vec<Data>,
+    pub fns: Vec<FnDef>,
+    pub modules: Vec<Module>,
+    pub linked: Vec<crate::wasm::Module>,
 }
 
 /// A function's equations, gathered.
@@ -106,24 +155,42 @@ pub enum Origin {
     Builtin,
 }
 
+/// `seq[...]` whose type wasn't known when it was read.
+struct Later {
+    sequence: Ty,
+    item: Ty,
+}
+
 struct Checker<'a> {
+    world: &'a mut World,
     solver: Solver,
-    aliases: HashMap<String, Ty>,
+    module: Module,
+    /// The modules this one imports, by the names it gives them.
+    imports: &'a [(String, usize)],
+    /// The place of this module's first function among all of them.
+    base: DefId,
     fns: Vec<FnTy>,
     by_name: HashMap<&'a str, usize>,
-    modules: &'a [ModuleTypes],
     next_local: LocalId,
     used: HashSet<LocalId>,
     /// Bindings to warn about if nothing uses them.
     bindings: Vec<(LocalId, String, Span)>,
+    /// Every local name, to see that those of functions match what they do.
+    locals: Vec<(String, Ty, Span)>,
     literals: Vec<(Number, Ty, Span)>,
+    later: Vec<Later>,
     calls: HashSet<usize>,
+    /// Whether the code being read may do things, and whether it did.
+    may: bool,
+    did: bool,
     /// Where each function starts.
     starts: Vec<Span>,
     facts: Vec<Name>,
+    errors: Vec<Diag>,
 }
 
 const CONVERSIONS: &[&str] = &["i32", "i64", "f32", "f64"];
+const STORED: &str = "functions can be passed as arguments, but not stored or returned";
 
 /// Built-in functions: name, number of arguments, what they work on.
 pub const BUILTINS: &[(&str, usize, Kind)] = &[
@@ -147,54 +214,156 @@ pub const BUILTINS: &[(&str, usize, Kind)] = &[
     ("rotate_right", 2, Kind::Whole),
     ("to_bits", 1, Kind::Float),
     ("from_bits", 1, Kind::Whole),
+    ("len", 1, Kind::Sequence),
+    ("slice", 3, Kind::Sequence),
+    ("byte", 1, Kind::Whole),
 ];
 
-pub fn check(program: &Program, modules: &[ModuleTypes]) -> Result<Checked, Vec<Diag>> {
-    check_with_names(program, modules).0
-}
+/// The module's place in the world and warnings, or else errors.
+pub type Checked = Result<(usize, Vec<Diag>), Vec<Diag>>;
 
-/// Also reports what each name in the program means, as far as that is known.
-pub fn check_with_names(program: &Program, modules: &[ModuleTypes]) -> (Result<Checked, Vec<Diag>>, Vec<Name>) {
+/// Adds a module to the world. Also reports warnings, and what each name in the program means, as far as that is known.
+/// `names` says whether to list the names in the program with their types, for editors.
+pub fn check(
+    program: &Program,
+    file: &str,
+    world: &mut World,
+    imports: &[(String, usize)],
+    names: bool,
+) -> (Checked, Vec<Name>) {
+    let base = world.fns.len();
     let mut c = Checker {
+        world,
         solver: Solver::default(),
-        aliases: HashMap::new(),
+        module: Module { file: file.to_string(), ..Module::default() },
+        imports,
+        base,
         fns: Vec::new(),
         by_name: HashMap::new(),
-        modules,
         next_local: 0,
         used: HashSet::new(),
         bindings: Vec::new(),
+        locals: Vec::new(),
         literals: Vec::new(),
+        later: Vec::new(),
         calls: HashSet::new(),
+        may: false,
+        did: false,
         starts: Vec::new(),
         facts: Vec::new(),
+        errors: Vec::new(),
     };
     let result = check_program(program, &mut c);
-    let mut names = std::mem::take(&mut c.facts);
+    let mut names = if names { std::mem::take(&mut c.facts) } else { Vec::new() };
     for n in &mut names {
-        let show = |t: &Ty| c.solver.finish(t).unwrap_or_else(|| c.solver.resolve(t));
-        n.ty = FnTy { params: n.ty.params.as_ref().map(|p| p.iter().map(show).collect()), result: show(&n.ty.result) };
+        n.ty = n.ty.map(&mut |t| c.solver.finish(t).unwrap_or_else(|| c.solver.resolve(t)));
     }
     names.sort_by_key(|n| n.span.start);
     (result, names)
 }
 
-fn check_program<'a>(program: &'a Program, c: &mut Checker<'a>) -> Result<Checked, Vec<Diag>> {
-    let mut errors = Vec::new();
-
-    // Aliases may use the ones above them.
+fn types(program: &Program, c: &mut Checker) {
+    let exists = |c: &Checker, name: &str| c.module.types.contains_key(name) || Ty::from_name(name).is_some();
+    // Types with cases may mention each other, so they all get their places first.
+    let mut datas = Vec::new();
+    let mut aliases = Vec::new();
     for t in &program.types {
-        if Ty::from_name(&t.name).is_some() || c.aliases.contains_key(&t.name) {
-            errors.push(Diag::error(t.span, format!("the type `{}` already exists", t.name)));
+        if program.types.iter().take_while(|u| !std::ptr::eq(*u, t)).any(|u| u.name == t.name) || exists(c, &t.name) {
+            c.errors.push(Diag::error(t.span, format!("the type `{}` already exists", t.name)));
             continue;
         }
-        match c.type_expr(&t.ty) {
-            Ok(ty) => {
-                c.aliases.insert(t.name.clone(), ty);
+        match &t.body {
+            TypeBody::Alias(ty) => aliases.push((t, ty.clone())),
+            // `type Board = Grid(i32)` gives an existing type another name.
+            TypeBody::Cases(cases)
+                if cases.len() == 1
+                    && cases[0].name != t.name
+                    && (program.types.iter().any(|u| u.name == cases[0].name)
+                        || c.world.modules.first().is_some_and(|m| m.types.contains_key(&cases[0].name))) =>
+            {
+                let CaseDecl { name, span, fields } = cases[0].clone();
+                aliases.push((t, TypeExpr::Name { module: None, name, args: fields, span }));
             }
-            Err(d) => errors.push(d),
+            TypeBody::Cases(cases) => {
+                let id = c.world.datas.len();
+                c.world.datas.push(Data {
+                    name: t.name.as_str().into(),
+                    params: t.params.clone(),
+                    cases: Vec::new(),
+                    recursive: false,
+                });
+                c.module.types.insert(t.name.clone(), TypeDef::Data(id));
+                datas.push((id, t, cases));
+            }
         }
     }
+    let unknown = |t: &TypeDecl, ty: &Ty| {
+        let mut used = Vec::new();
+        ty.params(&mut used);
+        used.iter().find(|p| !t.params.contains(p)).map(|p| {
+            let p = *p as char;
+            Diag::error(t.span, format!("`{p}` isn't a parameter of `{}`", t.name))
+                .help(format!("write `type {}({p}) = ...`", t.name))
+        })
+    };
+    // Aliases may use the ones above them.
+    for (t, body) in aliases {
+        match c.type_expr(&body) {
+            Ok(ty) => {
+                c.errors.extend(unknown(t, &ty));
+                c.module.types.insert(t.name.clone(), TypeDef::Alias(t.params.clone(), ty));
+            }
+            Err(d) => c.errors.push(d),
+        }
+    }
+    let first = datas.first().map_or(0, |d| d.0);
+    for (id, t, cases) in datas {
+        for (n, case) in cases.iter().enumerate() {
+            let mut fields = Vec::new();
+            for f in &case.fields {
+                match c.type_expr(f) {
+                    Ok(ty) if ty.any(&|t| matches!(t, Ty::Fn(_))) => c.errors.push(Diag::error(case.span, STORED)),
+                    Ok(ty) => {
+                        c.errors.extend(unknown(t, &ty));
+                        fields.push(ty);
+                    }
+                    Err(d) => c.errors.push(d),
+                }
+            }
+            if c.module.cases.insert(case.name.clone(), (id, n)).is_some() {
+                c.errors.push(Diag::error(case.span, format!("there is already a case called `{}`", case.name)));
+            }
+            c.world.datas[id].cases.push((case.name.clone(), fields));
+        }
+        if cases.len() > 100 {
+            c.errors.push(Diag::error(t.span, "a type can have 100 cases at most"));
+        }
+    }
+    // A type that holds itself needs a place in memory for each value. Lists already have one.
+    fn holds(ty: &Ty, what: usize, datas: &[Data], seen: &mut Vec<usize>) -> bool {
+        match ty {
+            Ty::List(_) | Ty::Fn(_) => false,
+            Ty::Data(id, _, args) => {
+                *id == what || args.iter().any(|a| holds(a, what, datas, seen)) || {
+                    !seen.contains(id) && {
+                        seen.push(*id);
+                        datas[*id].cases.iter().flat_map(|c| &c.1).any(|f| holds(f, what, datas, seen))
+                    }
+                }
+            }
+            t => t.parts().into_iter().any(|p| holds(p, what, datas, seen)),
+        }
+    }
+    for id in first..c.world.datas.len() {
+        let datas = &c.world.datas;
+        let recursive = datas[id].cases.iter().flat_map(|c| &c.1).any(|f| holds(f, id, datas, &mut vec![]));
+        c.world.datas[id].recursive = recursive;
+    }
+}
+
+fn check_program<'a>(program: &'a Program, c: &mut Checker<'a>) -> Result<(usize, Vec<Diag>), Vec<Diag>> {
+    types(program, c);
+    let mut errors = std::mem::take(&mut c.errors);
 
     let mut groups: Vec<Group> = Vec::new();
     for e in &program.equations {
@@ -236,9 +405,10 @@ fn check_program<'a>(program: &'a Program, c: &mut Checker<'a>) -> Result<Checke
         let mut ty = FnTy {
             params: first.params.as_ref().map(|p| p.iter().map(|_| c.solver.fresh(Kind::Any)).collect()),
             result: c.solver.fresh(Kind::Any),
+            effect: g.name.ends_with('!'),
         };
         if let Some(s) = sigs.get(g.name) {
-            match c.signature(&s.sig) {
+            match c.signature(&s.sig, g.name, s.span) {
                 Ok(sig) if sig.params.as_ref().map(Vec::len) == ty.params.as_ref().map(Vec::len) => ty = sig,
                 Ok(sig) => {
                     let count = |t: &FnTy| match t.params.as_ref().map_or(0, Vec::len) {
@@ -268,13 +438,46 @@ fn check_program<'a>(program: &'a Program, c: &mut Checker<'a>) -> Result<Checke
         c.starts.push(start);
         c.fns.push(ty);
     }
-    if let Some(&i) = c.by_name.get("main") {
+    for h in &program.hosts {
+        if c.by_name.insert(&h.name, c.fns.len()).is_some() {
+            errors.push(Diag::error(h.span, format!("`{}` is already defined", h.name)));
+        }
+        let ty = c.signature(&h.sig, &h.name, h.span).and_then(|ty| match h.module.as_str() {
+            crate::lower::INTERNAL => Ok(ty),
+            _ => host_type(&ty, h.span).map(|_| ty),
+        });
+        let ty = ty.unwrap_or_else(|d| {
+            errors.push(d);
+            FnTy { params: None, result: Ty::unit(), effect: false }
+        });
+        c.facts.push(Name { span: h.span, name: h.name.clone(), ty: ty.clone(), of: Origin::Function(h.span) });
+        c.starts.push(h.span);
+        c.fns.push(ty);
+    }
+    if let Some(&i) = c.by_name.get("main")
+        && i < groups.len()
+    {
         let e = groups[i].equations[0];
         if e.params.is_some() {
             errors.push(
                 Diag::error(e.span, "`main` doesn't take arguments")
-                    .help("use another name, with `export`, for a function that takes arguments"),
+                    .help("use `main!(args)` for a command, or another name with `export` for a function"),
             );
+        }
+    }
+    if let Some(&i) = c.by_name.get("main!")
+        && i < groups.len()
+    {
+        let e = groups[i].equations[0];
+        let list = Ty::List(Box::new(Ty::Bytes));
+        let ty = c.fns[i].clone();
+        let fits = match ty.params.as_deref() {
+            None => true,
+            Some([p]) => c.solver.unify(&list, p),
+            _ => false,
+        };
+        if !fits {
+            errors.push(Diag::error(e.span, "`main!` takes nothing, or the command's arguments as `[bytes]`"));
         }
     }
     if !errors.is_empty() {
@@ -294,31 +497,42 @@ fn check_program<'a>(program: &'a Program, c: &mut Checker<'a>) -> Result<Checke
             }
         }
         uses.push(std::mem::take(&mut c.calls));
-        let exported = g.name == "main" || sigs.get(g.name).is_some_and(|s| s.exported);
-        fns.push(TFn { name: g.name.to_string(), ty: c.fns[i].clone(), exported, cases });
+        c.settle_later(false);
+        let exported = matches!(g.name, "main" | "main!") || sigs.get(g.name).is_some_and(|s| s.exported);
+        fns.push((c.fns[i].clone(), exported, cases));
     }
+    while c.settle_later(false) {}
+    while c.settle_later(true) {}
     if !errors.is_empty() {
         return Err(errors);
     }
 
     // Everything is inferred now, or never will be.
-    for (f, g) in fns.iter_mut().zip(&groups) {
+    for ((ty, ..), g) in fns.iter_mut().zip(&groups) {
         let unknown = |what: String| {
             Diag::error(g.equations[0].span, what).help(format!("add a line with its type, such as `{} : ...`", g.name))
         };
-        if let Some(params) = &mut f.ty.params {
-            for (n, p) in params.iter_mut().enumerate() {
-                match c.solver.finish(p) {
-                    Some(t) => *p = t,
-                    None => {
-                        errors.push(unknown(format!("can't work out the type of parameter {} of `{}`", n + 1, g.name)));
-                    }
-                }
+        for (n, p) in ty.params.iter_mut().flatten().enumerate() {
+            match c.solver.finish(p) {
+                Some(t) => *p = t,
+                None => errors.push(unknown(format!("can't work out the type of parameter {} of `{}`", n + 1, g.name))),
             }
         }
-        match c.solver.finish(&f.ty.result) {
-            Some(t) => f.ty.result = t,
+        match c.solver.finish(&ty.result) {
+            Some(t) => ty.result = t,
             None => errors.push(unknown(format!("can't work out what type `{}` returns", g.name))),
+        }
+        if !sigs.contains_key(g.name) && !ty.generics().is_empty() {
+            errors.push(unknown(format!("`{}` works on any type, so it needs its type written down", g.name)));
+        }
+        if !passed_only(ty) {
+            errors.push(Diag::error(g.equations[0].span, STORED));
+        }
+        if g.name == "main!" && ty.result != Ty::I32 && ty.result != Ty::unit() {
+            errors.push(
+                Diag::error(g.equations[0].span, format!("`main!` gives a `{}`", ty.result))
+                    .help("it ends with `()`, or with the command's exit code, an `i32`"),
+            );
         }
     }
     for (number, ty, span) in &c.literals {
@@ -329,24 +543,44 @@ fn check_program<'a>(program: &'a Program, c: &mut Checker<'a>) -> Result<Checke
             errors.push(if ty == Ty::I32 { d.help("`i64` holds larger numbers") } else { d });
         }
     }
+    for (name, ty, span) in &c.locals {
+        let effect = name.ends_with('!');
+        match c.solver.resolve(ty) {
+            Ty::Fn(f) if f.effect && !effect => errors.push(
+                Diag::error(*span, format!("`{name}` is a function that does something, so its name ends in `!`"))
+                    .help(format!("call it `{name}!`")),
+            ),
+            Ty::Fn(f) if f.effect == effect => {}
+            t if effect => errors.push(Diag::error(
+                *span,
+                format!(
+                    "`{name}` ends in `!`, but it is {}",
+                    if matches!(t, Ty::Fn(_)) { "a pure function" } else { "a value" }
+                ),
+            )),
+            _ => {}
+        }
+    }
     if !errors.is_empty() {
         return Err(errors);
     }
 
     let mut warnings = Vec::new();
-    for (f, g) in fns.iter_mut().zip(&groups) {
-        let tys = f.ty.params.clone().unwrap_or_default();
-        for case in &mut f.cases {
+    for ((ty, _, cases), g) in fns.iter_mut().zip(&groups) {
+        let tys = ty.params.clone().unwrap_or_default();
+        for case in cases.iter_mut() {
             c.finish_case(case);
         }
         let name = g.equations[0].span;
         let what = if tys.is_empty() { "equation" } else { "equations" };
-        match_cases(&mut f.cases, &tys, name, &format!("{what} of `{}`", g.name), &mut errors, &mut warnings);
-        for case in &mut f.cases {
-            nested_cases(case, &mut errors, &mut warnings);
+        let mut m = Matches { datas: &c.world.datas, errors: &mut errors, warnings: &mut warnings };
+        m.cases(cases, &tys, name, &format!("{what} of `{}`", g.name));
+        for case in cases {
+            m.nested(case);
         }
     }
-    if !fns.iter().any(|f| f.exported) && errors.is_empty() {
+    errors.append(&mut c.errors);
+    if !fns.iter().any(|f| f.1) && errors.is_empty() && program.types.is_empty() {
         let d = match groups.first() {
             Some(g) => Diag::error(g.equations[0].span, "nothing in this file is exported"),
             None => Diag::error(Span::default(), "this file has no functions"),
@@ -362,21 +596,73 @@ fn check_program<'a>(program: &'a Program, c: &mut Checker<'a>) -> Result<Checke
             warnings.push(Diag::warning(*span, format!("`{name}` is never used")));
         }
     }
-    let mut live = vec![false; fns.len()];
-    let mut queue: Vec<usize> = (0..fns.len()).filter(|&i| fns[i].exported).collect();
+    let mut live = vec![false; c.fns.len()];
+    let mut queue: Vec<usize> = (0..fns.len()).filter(|&i| fns[i].1).collect();
     while let Some(i) = queue.pop() {
-        if !std::mem::replace(&mut live[i], true) {
+        if !std::mem::replace(&mut live[i], true) && i < uses.len() {
             queue.extend(uses[i].iter().copied());
         }
     }
-    for (i, g) in groups.iter().enumerate() {
+    let all = groups.iter().map(|g| (g.name, g.equations[0].span));
+    for (i, (name, span)) in all.chain(program.hosts.iter().map(|h| (h.name.as_str(), h.span))).enumerate() {
         if !live[i] {
-            let message = format!("`{}` is never used, so it is left out", g.name);
-            warnings.push(Diag::warning(g.equations[0].span, message));
+            warnings.push(Diag::warning(span, format!("`{name}` is never used, so it is left out")));
         }
     }
     warnings.sort_by_key(|d| d.span.start);
-    Ok(Checked { fns, warnings })
+
+    let module = c.world.modules.len();
+    for (g, (ty, exported, cases)) in groups.iter().zip(fns) {
+        if exported {
+            c.module.exports.insert(g.name.to_string(), c.world.fns.len());
+        }
+        let source = Source::Cases(cases);
+        c.world.fns.push(FnDef { name: g.name.to_string(), module, ty, exported, source });
+    }
+    for (h, ty) in program.hosts.iter().zip(c.fns.drain(groups.len()..)) {
+        let source = Source::Host { module: h.module.clone(), field: h.field.clone() };
+        c.world.fns.push(FnDef { name: h.name.clone(), module, ty, exported: false, source });
+    }
+    c.world.modules.push(std::mem::take(&mut c.module));
+    Ok((module, warnings))
+}
+
+/// Whether functions only occur as arguments.
+fn passed_only(f: &FnTy) -> bool {
+    let stored = |t: &Ty| t.any(&|t| matches!(t, Ty::Fn(_)));
+    !stored(&f.result)
+        && f.params.iter().flatten().all(|p| match p {
+            Ty::Fn(g) => passed_only(g),
+            p => !stored(p),
+        })
+}
+
+/// What can cross to the host: numbers, bools, tuples of them, and as arguments also bytes and functions.
+fn host_type(f: &FnTy, span: Span) -> Res<()> {
+    fn plain(t: &Ty) -> bool {
+        match t {
+            Ty::Tuple(parts) => parts.iter().all(plain),
+            Ty::Param(_) => true,
+            t => matches!(t, Ty::I32 | Ty::I64 | Ty::F32 | Ty::F64 | Ty::Bool),
+        }
+    }
+    let bad = |t: &Ty| {
+        Err(Diag::error(span, format!("a `{t}` can't pass between a program and its host"))
+            .help("numbers, bools and tuples of them can, and as arguments also `bytes` and functions"))
+    };
+    for p in f.params.iter().flatten() {
+        match p {
+            Ty::Bytes => {}
+            Ty::Fn(g) => {
+                if let Some(t) = g.params.iter().flatten().chain([&g.result]).find(|t| !plain(t)) {
+                    return bad(t);
+                }
+            }
+            p if !plain(p) => return bad(p),
+            _ => {}
+        }
+    }
+    if plain(&f.result) { Ok(()) } else { bad(&f.result) }
 }
 
 fn fits(number: Number, ty: &Ty) -> bool {
@@ -393,65 +679,77 @@ fn fits(number: Number, ty: &Ty) -> bool {
     }
 }
 
-/// Reports missing cases, and drops the ones that can never be reached.
-fn match_cases(
-    cases: &mut Vec<TCase>,
-    tys: &[Ty],
-    span: Span,
-    what: &str,
-    errors: &mut Vec<Diag>,
-    warnings: &mut Vec<Diag>,
-) {
-    let mut rows: Vec<Vec<TPat>> = Vec::new();
-    cases.retain(|case| {
-        let reachable = cases::missing(&rows, &case.patterns, tys).is_some();
-        if !reachable {
-            warnings.push(Diag::warning(case.span, "this case can never be reached, because the ones above cover it"));
-        }
-        if case.guard.is_none() {
-            rows.push(case.patterns.clone());
-        }
-        reachable
-    });
-    if let Some(example) = cases::missing(&rows, &vec![TPat::Any; tys.len()], tys) {
-        let message = if tys.is_empty() {
-            format!("the {what} only has a value when its guard is true")
-        } else {
-            format!("the {what} don't cover every case: nothing matches `{}`", example.join(", "))
-        };
-        errors.push(Diag::error(span, message).help("end with a case that has no guard and uses names or `_`"));
-    }
+struct Matches<'a> {
+    datas: &'a [Data],
+    errors: &'a mut Vec<Diag>,
+    warnings: &'a mut Vec<Diag>,
 }
 
-fn nested_cases(case: &mut TCase, errors: &mut Vec<Diag>, warnings: &mut Vec<Diag>) {
-    if let Some(g) = &mut case.guard {
-        walk_matches(g, errors, warnings);
-    }
-    walk_matches(&mut case.body, errors, warnings);
-}
-
-fn walk_matches(e: &mut TExpr, errors: &mut Vec<Diag>, warnings: &mut Vec<Diag>) {
-    if let TKind::Match(values, cases) = &mut e.kind {
-        let tys: Vec<Ty> = values.iter().map(|v| v.ty.clone()).collect();
-        let span = cases[0].span;
-        match_cases(cases, &tys, span, "cases of this `match`", errors, warnings);
-        for case in cases {
-            nested_cases(case, errors, warnings);
+impl Matches<'_> {
+    /// Reports missing cases, and drops the ones that can never be reached.
+    fn cases(&mut self, cases: &mut Vec<TCase>, tys: &[Ty], span: Span, what: &str) {
+        let mut rows: Vec<Vec<TPat>> = Vec::new();
+        let datas = self.datas;
+        cases.retain(|case| {
+            let reachable = cases::missing(&rows, &case.patterns, tys, datas).is_some();
+            if !reachable {
+                let message = "this case can never be reached, because the ones above cover it";
+                self.warnings.push(Diag::warning(case.span, message));
+            }
+            if case.guard.is_none() {
+                rows.push(case.patterns.clone());
+            }
+            reachable
+        });
+        if let Some(example) = cases::missing(&rows, &vec![TPat::Any; tys.len()], tys, datas) {
+            let message = if tys.is_empty() {
+                format!("the {what} only has a value when its guard is true")
+            } else {
+                format!("the {what} don't cover every case: nothing matches `{}`", example.join(", "))
+            };
+            let d = Diag::error(span, message);
+            self.errors.push(d.help("end with a case that has no guard and uses names or `_`"));
         }
     }
-    e.each_child(&mut |child| walk_matches(child, errors, warnings));
+
+    fn nested(&mut self, case: &mut TCase) {
+        if let Some(g) = &mut case.guard {
+            self.walk(g);
+        }
+        self.walk(&mut case.body);
+    }
+
+    fn walk(&mut self, e: &mut TExpr) {
+        match &mut e.kind {
+            TKind::Match(value, cases) => {
+                self.cases(cases, std::slice::from_ref(&value.ty), cases[0].span, "cases of this `match`");
+                cases.iter_mut().for_each(|c| self.nested(c));
+            }
+            TKind::Lambda(l) => self.nested(&mut Rc::make_mut(l).case),
+            _ => {}
+        }
+        e.each_child(&mut |child| self.walk(child));
+    }
 }
 
 impl TExpr {
-    /// Visits direct children, except the insides of `match` cases.
-    fn each_child(&mut self, f: &mut dyn FnMut(&mut TExpr)) {
+    /// Visits direct children in the order they run, except the insides of `match` cases and lambdas.
+    pub fn each_child(&mut self, f: &mut dyn FnMut(&mut TExpr)) {
         match &mut self.kind {
-            TKind::Number(_) | TKind::Bool(_) | TKind::Local(_) => {}
-            TKind::Call(_, args) | TKind::Builtin(_, args) | TKind::Tuple(args) | TKind::Match(args, _) => {
-                args.iter_mut().for_each(f)
-            }
-            TKind::Negate(a) | TKind::Not(a) => f(a),
-            TKind::Binary(_, a, b) => {
+            TKind::Number(_)
+            | TKind::Bool(_)
+            | TKind::Text(_)
+            | TKind::Local(_)
+            | TKind::Function(..)
+            | TKind::Lambda(_) => {}
+            TKind::Call(_, _, args)
+            | TKind::CallLocal(_, args)
+            | TKind::Builtin(_, args)
+            | TKind::Tuple(args)
+            | TKind::List(args)
+            | TKind::Case(_, args) => args.iter_mut().for_each(f),
+            TKind::Negate(a) | TKind::Not(a) | TKind::Match(a, _) => f(a),
+            TKind::Binary(_, a, b) | TKind::Index(a, b) => {
                 f(a);
                 f(b);
             }
@@ -468,30 +766,91 @@ impl TExpr {
     }
 }
 
+/// What a name stands for.
+enum Meaning {
+    Local(LocalId, Ty),
+    Function(DefId, FnTy),
+    Builtin(&'static (&'static str, usize, Kind)),
+}
+
 impl Checker<'_> {
-    fn type_expr(&self, t: &TypeExpr) -> Res<Ty> {
-        match t {
-            TypeExpr::Tuple(parts) if parts.len() == 1 => self.type_expr(&parts[0]),
-            TypeExpr::Tuple(parts) => Ok(Ty::Tuple(parts.iter().map(|p| self.type_expr(p)).collect::<Res<_>>()?)),
-            TypeExpr::Name(name, span) => {
-                Ty::from_name(name).or_else(|| self.aliases.get(name).cloned()).ok_or_else(|| {
-                    let d = Diag::error(*span, format!("there is no type called `{name}`"));
-                    match name.as_str() {
-                        "int" => d.help("whole numbers are `i32` or `i64`"),
-                        "float" => d.help("floating-point numbers are `f32` or `f64`"),
-                        _ => d,
-                    }
+    fn find_module(&self, name: &str, span: Span) -> Res<&Module> {
+        match self.imports.iter().find(|i| i.0 == name) {
+            Some(i) => Ok(&self.world.modules[i.1]),
+            None => {
+                let d = Diag::error(span, format!("there is no module called `{name}` here"));
+                Err(if crate::std_modules::source(&format!("std/{name}")).is_some() {
+                    d.help(format!("add `import std/{name}` at the top"))
+                } else {
+                    d.help(format!("add `import \"{name}.muru\"` at the top"))
                 })
             }
         }
     }
 
-    fn signature(&self, s: &Signature) -> Res<FnTy> {
+    fn type_expr(&self, t: &TypeExpr) -> Res<Ty> {
+        Ok(match t {
+            TypeExpr::Tuple(parts) if parts.len() == 1 => self.type_expr(&parts[0])?,
+            TypeExpr::Tuple(parts) => Ty::Tuple(parts.iter().map(|p| self.type_expr(p)).collect::<Res<_>>()?),
+            TypeExpr::List(item) => Ty::List(Box::new(self.type_expr(item)?)),
+            TypeExpr::Fn(f) => Ty::Fn(Box::new(self.fn_type(f)?)),
+            TypeExpr::Name { module, name, args, span } => {
+                let args: Vec<Ty> = args.iter().map(|a| self.type_expr(a)).collect::<Res<_>>()?;
+                let found = match module {
+                    Some(m) => self.find_module(m, *span)?.types.get(name),
+                    None => {
+                        let simple = Ty::from_name(name).or(match name.as_bytes() {
+                            &[p @ b'a'..=b'z'] if !self.module.types.contains_key(name) => Some(Ty::Param(p)),
+                            _ => None,
+                        });
+                        if let (Some(ty), true) = (simple, args.is_empty()) {
+                            return Ok(ty);
+                        }
+                        self.module.types.get(name).or_else(|| self.world.modules.first()?.types.get(name))
+                    }
+                };
+                let Some(def) = found else {
+                    let d = Diag::error(*span, format!("there is no type called `{name}`"));
+                    return Err(match name.as_str() {
+                        "int" => d.help("whole numbers are `i32` or `i64`"),
+                        "float" => d.help("floating-point numbers are `f32` or `f64`"),
+                        "string" | "str" | "String" => d.help("text is `bytes`"),
+                        _ => d,
+                    });
+                };
+                let params = match def {
+                    TypeDef::Alias(params, _) => params,
+                    TypeDef::Data(id) => &self.world.datas[*id].params,
+                };
+                if params.len() != args.len() {
+                    let n = params.len();
+                    let example = params.iter().map(|_| "i32").collect::<Vec<_>>().join(", ");
+                    let d = Diag::error(*span, format!("the type `{name}` takes {}", count(n)));
+                    return Err(if n > 0 { d.help(format!("as in `{name}({example})`")) } else { d });
+                }
+                match def {
+                    TypeDef::Alias(params, ty) => ty.with(params, &args),
+                    TypeDef::Data(id) => Ty::Data(*id, self.world.datas[*id].name.clone(), args),
+                }
+            }
+        })
+    }
+
+    fn fn_type(&self, s: &Signature) -> Res<FnTy> {
         let params = match &s.params {
             Some(p) => Some(p.iter().map(|t| self.type_expr(t)).collect::<Res<_>>()?),
             None => None,
         };
-        Ok(FnTy { params, result: self.type_expr(&s.result)? })
+        Ok(FnTy { params, result: self.type_expr(&s.result)?, effect: s.effect })
+    }
+
+    /// The type of the function `name`, whose name says whether it does something.
+    fn signature(&self, s: &Signature, name: &str, span: Span) -> Res<FnTy> {
+        let ty = FnTy { effect: name.ends_with('!'), ..self.fn_type(s)? };
+        if !passed_only(&ty) {
+            return Err(Diag::error(span, STORED));
+        }
+        Ok(ty)
     }
 
     fn expect(&mut self, want: &Ty, got: &Ty, span: Span) -> Res<()> {
@@ -511,6 +870,7 @@ impl Checker<'_> {
 
     fn equation(&mut self, index: usize, e: &Equation) -> Res<TCase> {
         let ty = self.fns[index].clone();
+        self.may = ty.effect;
         let mut scope = Scope::default();
         let mut patterns = Vec::new();
         for (p, t) in e.params.iter().flatten().zip(ty.params.iter().flatten()) {
@@ -535,6 +895,7 @@ impl Checker<'_> {
                 }
                 let id = self.next_local;
                 self.next_local += 1;
+                self.locals.push((name.clone(), ty.clone(), p.span));
                 scope.names.push((name.clone(), id, ty.clone(), p.span));
                 self.local_fact(name, ty, p.span, p.span);
                 if warn {
@@ -551,6 +912,39 @@ impl Checker<'_> {
             PatternKind::Bool(b) => {
                 self.expect(ty, &Ty::Bool, p.span)?;
                 TPat::Bool(*b)
+            }
+            PatternKind::Text(text) => {
+                self.expect(ty, &Ty::Bytes, p.span)?;
+                TPat::Text(text.as_slice().into(), None)
+            }
+            PatternKind::Prefix(text, rest) => {
+                self.expect(ty, &Ty::Bytes, p.span)?;
+                TPat::Text(text.as_slice().into(), Some(Box::new(self.pattern(rest, ty, scope, warn)?)))
+            }
+            PatternKind::List(items, rest) => {
+                let item = match self.solver.shallow(ty) {
+                    Ty::Bytes => Ty::I32,
+                    _ => {
+                        let item = self.solver.fresh(Kind::Any);
+                        self.expect(ty, &Ty::List(Box::new(item.clone())), p.span)?;
+                        item
+                    }
+                };
+                let items = items.iter().map(|p| self.pattern(p, &item, scope, warn)).collect::<Res<_>>()?;
+                let rest = match rest {
+                    Some(r) => Some(Box::new(self.pattern(r, ty, scope, warn)?)),
+                    None => None,
+                };
+                TPat::List(items, rest)
+            }
+            PatternKind::Case { module, name, args } => {
+                let (n, data, fields) = self.case(module.as_deref(), name, p.span)?;
+                self.expect(ty, &data, p.span)?;
+                if fields.len() != args.len() {
+                    return Err(self.fields(name, &fields, args.len(), p.span));
+                }
+                let args = args.iter().zip(&fields);
+                TPat::Case(n, args.map(|(p, t)| self.pattern(p, t, scope, warn)).collect::<Res<_>>()?)
             }
             PatternKind::Tuple(parts) => {
                 let tys: Vec<Ty> = parts.iter().map(|_| self.solver.fresh(Kind::Any)).collect();
@@ -570,8 +964,60 @@ impl Checker<'_> {
         })
     }
 
+    /// A case's number, its type, and the types of its fields.
+    fn case(&mut self, module: Option<&str>, name: &str, span: Span) -> Res<(usize, Ty, Vec<Ty>)> {
+        let found = match module {
+            Some(m) => self.find_module(m, span)?.cases.get(name),
+            None => self.module.cases.get(name).or_else(|| self.world.modules.first()?.cases.get(name)),
+        };
+        let Some(&(id, n)) = found else {
+            let d = Diag::error(span, format!("there is no case called `{name}`"));
+            if let Some((m, _)) = self.imports.iter().find(|(_, i)| self.world.modules[*i].cases.contains_key(name)) {
+                return Err(d.help(format!("did you mean `{m}.{name}`?")));
+            }
+            return Err(
+                d.help("only the cases of a `type` start with a capital letter; other names start with a small one")
+            );
+        };
+        let data = &self.world.datas[id];
+        let args: Vec<Ty> = data.params.iter().map(|_| self.solver.fresh(Kind::Any)).collect();
+        let fields = data.cases[n].1.iter().map(|f| f.with(&data.params, &args)).collect();
+        Ok((n, Ty::Data(id, data.name.clone(), args), fields))
+    }
+
+    fn fields(&self, name: &str, fields: &[Ty], got: usize, span: Span) -> Diag {
+        let d = Diag::error(span, format!("`{name}` has {}, but this has {got}", count(fields.len())));
+        let show: Vec<String> = fields.iter().map(|f| self.solver.resolve(f).to_string()).collect();
+        if show.is_empty() { d } else { d.help(format!("it is `{name}({})`", show.join(", "))) }
+    }
+
+    /// Works out the items of sequences whose type became known. At the end, unknown ones are taken to be lists.
+    fn settle_later(&mut self, end: bool) -> bool {
+        let mut any = false;
+        for l in std::mem::take(&mut self.later) {
+            let item = match self.solver.shallow(&l.sequence) {
+                Ty::Bytes => Ty::I32,
+                Ty::List(t) => *t,
+                _ if end => {
+                    self.solver.unify(&l.sequence, &Ty::List(Box::new(l.item.clone())));
+                    l.item.clone()
+                }
+                _ => {
+                    self.later.push(l);
+                    continue;
+                }
+            };
+            any = true;
+            if !self.solver.unify(&l.item, &item) {
+                let d = Diag::error(Span::default(), "the items of this have another type than is used here");
+                self.errors.push(d);
+            }
+        }
+        any
+    }
+
     fn local_fact(&mut self, name: &str, ty: &Ty, span: Span, start: Span) {
-        let ty = FnTy { params: None, result: ty.clone() };
+        let ty = FnTy { params: None, result: ty.clone(), effect: false };
         self.facts.push(Name { span, name: name.to_string(), ty, of: Origin::Local(start) });
     }
 
@@ -601,18 +1047,37 @@ impl Checker<'_> {
                 (TKind::Number(*n), ty)
             }
             ExprKind::Bool(b) => (TKind::Bool(*b), Ty::Bool),
-            ExprKind::Name { module: None, name } => match scope.names.iter().find(|(n, ..)| n == name) {
-                Some((_, id, ty, start)) => {
-                    let (id, ty, start) = (*id, ty.clone(), *start);
-                    self.used.insert(id);
-                    self.local_fact(name, &ty, e.span, start);
-                    (TKind::Local(id), ty)
-                }
-                None => return self.call(None, name, e.span, None, e.span, scope),
-            },
-            ExprKind::Name { module, name } => return self.call(module.as_deref(), name, e.span, None, e.span, scope),
+            ExprKind::Text(t) => (TKind::Text(t.as_slice().into()), Ty::Bytes),
+            ExprKind::Name { module, name } => {
+                return self.call(module.as_deref(), name, e.span, None, e.span, scope);
+            }
             ExprKind::Call { module, name, name_span, args } => {
                 return self.call(module.as_deref(), name, *name_span, Some(args), e.span, scope);
+            }
+            ExprKind::Lambda(..) => {
+                return Err(Diag::error(e.span, STORED).help("pass it straight to the function that uses it"));
+            }
+            ExprKind::Case { module, name, args } => {
+                let (n, ty, fields) = self.case(module.as_deref(), name, e.span)?;
+                if fields.len() != args.len() {
+                    return Err(self.fields(name, &fields, args.len(), e.span));
+                }
+                let args = args.iter().zip(&fields).map(|(a, t)| self.expr_of(a, t, scope)).collect::<Res<_>>()?;
+                (TKind::Case(n, args), ty)
+            }
+            ExprKind::List(items) => {
+                let item = self.solver.fresh(Kind::Any);
+                let items = items.iter().map(|i| self.expr_of(i, &item, scope)).collect::<Res<_>>()?;
+                (TKind::List(items), Ty::List(Box::new(item)))
+            }
+            ExprKind::Index(sequence, index) => {
+                let want = self.solver.fresh(Kind::Sequence);
+                let sequence = self.expr_of(sequence, &want, scope)?;
+                let index = self.expr_of(index, &Ty::I32, scope)?;
+                let item = self.solver.fresh(Kind::Any);
+                self.later.push(Later { sequence: want, item: item.clone() });
+                self.settle_later(false);
+                (TKind::Index(Box::new(sequence), Box::new(index)), item)
             }
             ExprKind::Negate(a) => {
                 let ty = self.solver.fresh(Kind::Number);
@@ -626,8 +1091,8 @@ impl Checker<'_> {
             ExprKind::Binary { op, op_span, left, right } => {
                 let (operands, result) = match *op {
                     "and" | "or" => (Ty::Bool, Some(Ty::Bool)),
-                    "==" | "!=" => (self.solver.fresh(Kind::Scalar), Some(Ty::Bool)),
-                    "<" | "<=" | ">" | ">=" => (self.solver.fresh(Kind::Number), Some(Ty::Bool)),
+                    "==" | "!=" | "<" | "<=" | ">" | ">=" => (self.solver.fresh(Kind::Any), Some(Ty::Bool)),
+                    "++" => (self.solver.fresh(Kind::Sequence), None),
                     "<<" | ">>" | ">>>" | "&" | "|" | "^" => (self.solver.fresh(Kind::Whole), None),
                     _ => (self.solver.fresh(Kind::Number), None),
                 };
@@ -636,14 +1101,21 @@ impl Checker<'_> {
                 let (lt, rt) = (self.solver.describe(&l.ty), self.solver.describe(&r.ty));
                 let want = self.solver.describe(&operands);
                 if !self.solver.unify(&operands, &l.ty) {
-                    return Err(Diag::error(left.span, format!("`{op}` works on {want}, but this is {lt}")));
+                    let d = Diag::error(left.span, format!("`{op}` works on {want}, but this is {lt}"));
+                    let joins = *op == "+" && matches!(self.solver.shallow(&l.ty), Ty::Bytes | Ty::List(_));
+                    return Err(if joins { d.help("`++` joins bytes and lists") } else { d });
                 }
                 if !self.solver.unify(&operands, &r.ty) {
                     if want.starts_with('`') {
                         return Err(Diag::error(right.span, format!("`{op}` works on {want}, but this is {rt}")));
                     }
                     let d = Diag::error(*op_span, format!("the two sides of `{op}` differ: {lt} and {rt}"));
-                    return Err(d.help("convert one side, for example with `f64(...)` or `i32(...)`"));
+                    let number = |t: &Ty| matches!(self.solver.shallow(t), Ty::I32 | Ty::I64 | Ty::F32 | Ty::F64);
+                    return Err(if number(&l.ty) && number(&r.ty) {
+                        d.help("convert one side, for example with `f64(...)` or `i32(...)`")
+                    } else {
+                        d
+                    });
                 }
                 let ty = result.unwrap_or(operands);
                 (TKind::Binary(op, Box::new(l), Box::new(r)), ty)
@@ -670,15 +1142,27 @@ impl Checker<'_> {
                     scope.names.truncate(depth);
                     out.push(TCase { patterns: vec![pattern], guard, body, span: case.pattern.span });
                 }
-                (TKind::Match(vec![value], out), result)
+                (TKind::Match(Box::new(value), out), result)
             }
             ExprKind::Block(bindings, result) => {
                 let depth = scope.names.len();
                 let mut out = Vec::new();
                 for (p, v) in bindings {
                     let value = self.expr(v, scope)?;
+                    let Some(p) = p else {
+                        if !self.solver.unify(&Ty::unit(), &value.ty) {
+                            let d = Diag::error(v.span, "this value isn't used");
+                            return Err(if self.did {
+                                d.help("name it with `name = ...`, or write `_ = ...` if it doesn't matter")
+                            } else {
+                                d.help("only the last line of a block is its value; name this one with `name = ...`")
+                            });
+                        }
+                        out.push((TPat::Any, value));
+                        continue;
+                    };
                     let pattern = self.pattern(p, &value.ty, scope, true)?;
-                    if refutable(&pattern) {
+                    if refutable(&pattern, &value.ty, &self.solver, &self.world.datas) {
                         return Err(Diag::error(p.span, "a binding has to match every value")
                             .help("use `match` to look for particular values"));
                     }
@@ -695,7 +1179,85 @@ impl Checker<'_> {
                 (TKind::Tuple(items), ty)
             }
         };
-        Ok(TExpr { kind, ty })
+        Ok(TExpr { kind, ty, span: e.span })
+    }
+
+    fn meaning(&mut self, module: Option<&str>, name: &str, span: Span, call: bool, scope: &Scope) -> Res<Meaning> {
+        if let Some(m) = module {
+            let found = self.find_module(m, span)?;
+            if let Some(&id) = found.exports.get(name) {
+                let ty = self.world.fns[id].ty.clone();
+                let of = Origin::Module(m.to_string());
+                self.facts.push(Name { span, name: name.to_string(), ty: ty.clone(), of });
+                return Ok(Meaning::Function(id, ty));
+            }
+            let d = Diag::error(span, format!("the module `{m}` has no `{name}`"));
+            return Err(match closest(name, found.exports.keys().map(String::as_str)) {
+                Some(n) => d.help(format!("did you mean `{m}.{n}`?")),
+                None if found.file.ends_with(".wasm") => {
+                    d.help("a `.wasm` file only offers pure functions on numbers and bools; import the `.muru` file for the rest")
+                }
+                None => d,
+            });
+        }
+        let local = scope.names.iter().find(|(n, ..)| n == name).cloned();
+        // `f(x)` can't mean a number called `f`, when there is also a function.
+        let callable = |c: &Self, ty: &Ty| matches!(c.solver.shallow(ty), Ty::Fn(_) | Ty::Var(_));
+        if let Some((_, id, ty, start)) = &local
+            && (!call || callable(self, ty))
+        {
+            self.used.insert(*id);
+            self.local_fact(name, ty, span, *start);
+            return Ok(Meaning::Local(*id, ty.clone()));
+        }
+        if let Some(&i) = self.by_name.get(name) {
+            self.calls.insert(i);
+            let ty = self.fns[i].clone();
+            let of = Origin::Function(self.starts[i]);
+            self.facts.push(Name { span, name: name.to_string(), ty: ty.clone(), of });
+            return Ok(Meaning::Function(self.base + i, ty));
+        }
+        if let Some(b) = BUILTINS.iter().find(|b| b.0 == name) {
+            return Ok(Meaning::Builtin(b));
+        }
+        // The libraries may use the functions that manage memory.
+        if self.module.file.starts_with("std/")
+            && let Some(&id) = self.world.modules.first().and_then(|m| m.exports.get(name))
+        {
+            return Ok(Meaning::Function(id, self.world.fns[id].ty.clone()));
+        }
+        if local.is_some() {
+            return Err(Diag::error(span, format!("`{name}` is a value, not a function")));
+        }
+        let d = Diag::error(span, format!("there is nothing called `{name}` here"));
+        if self.imports.iter().any(|m| m.0 == name) {
+            return Err(d.help(format!("use one of the module's functions, as in `{name}.example(...)`")));
+        }
+        if let Some(m) = self.imports.iter().find(|m| self.world.modules[m.1].exports.contains_key(name)) {
+            return Err(d.help(format!("did you mean `{}.{name}`?", m.0)));
+        }
+        let names = self.by_name.keys().copied().chain(scope.names.iter().map(|(n, ..)| n.as_str()));
+        Err(match closest(name, names.chain(BUILTINS.iter().map(|b| b.0))) {
+            Some(n) => d.help(format!("did you mean `{n}`?")),
+            None => d,
+        })
+    }
+
+    /// Chooses new types for a function's type parameters.
+    fn instance(&mut self, ty: &FnTy) -> (Vec<Ty>, FnTy) {
+        let names = ty.generics();
+        let types: Vec<Ty> = names.iter().map(|_| self.solver.fresh(Kind::Any)).collect();
+        let ty = ty.map(&mut |t| t.with(&names, &types));
+        (types, ty)
+    }
+
+    fn effect(&mut self, name: &str, span: Span) -> Res<()> {
+        self.did = true;
+        if self.may {
+            return Ok(());
+        }
+        Err(Diag::error(span, format!("`{name}` does something, so a pure function can't use it"))
+            .help("only functions whose names end in `!` can use others like that, as in `main! = ...`"))
     }
 
     /// `args` is None when the name is used without parentheses.
@@ -709,69 +1271,48 @@ impl Checker<'_> {
         scope: &mut Scope,
     ) -> Res<TExpr> {
         let shown = module.map_or(name.to_string(), |m| format!("{m}.{name}"));
-        let (target, ty) = match module {
-            Some(m) => {
-                let Some(i) = self.modules.iter().position(|x| x.name == m) else {
-                    let d = Diag::error(span, format!("there is no module called `{m}` here"));
-                    return Err(d.help(format!("add `import {m} from \"{m}.wasm\"` at the top")));
+        match self.meaning(module, name, span, args.is_some(), scope)? {
+            Meaning::Local(id, ty) => {
+                let Some(args) = args else { return Ok(TExpr { kind: TKind::Local(id), ty, span }) };
+                let ty = match self.solver.shallow(&ty) {
+                    Ty::Fn(f) => *f,
+                    // Nothing is known about it yet, except that it is called here.
+                    _ => {
+                        let params = Some(args.iter().map(|_| self.solver.fresh(Kind::Any)).collect());
+                        let f = FnTy { params, result: self.solver.fresh(Kind::Any), effect: name.ends_with('!') };
+                        self.solver.unify(&ty, &Ty::Fn(Box::new(f.clone())));
+                        f
+                    }
                 };
-                let Some(ty) = self.modules[i].exports.get(name) else {
-                    let d = Diag::error(span, format!("the module `{m}` has no `{name}`"));
-                    let near = closest(name, self.modules[i].exports.keys().map(String::as_str));
-                    return Err(match near {
-                        Some(n) => d.help(format!("did you mean `{m}.{n}`?")),
-                        None => d,
-                    });
+                if ty.effect {
+                    self.effect(name, span)?;
+                }
+                let args = self.args(&shown, ty.params.as_deref().unwrap_or(&[]), args, whole, scope)?;
+                Ok(TExpr { kind: TKind::CallLocal(id, args), ty: ty.result, span: whole })
+            }
+            Meaning::Builtin(b) => self.builtin(b, span, args, whole, scope),
+            Meaning::Function(id, ty) => {
+                let (types, ty) = self.instance(&ty);
+                let params = match (&ty.params, args) {
+                    (None, None) => &vec![],
+                    (None, Some(_)) => {
+                        let what = if ty.effect { "takes nothing" } else { "is a constant" };
+                        return Err(Diag::error(whole, format!("`{shown}` {what}"))
+                            .help(format!("use it without parentheses: `{shown}`")));
+                    }
+                    (Some(p), None) => {
+                        return Err(Diag::error(span, format!("`{shown}` is a function, and needs its arguments"))
+                            .help(format!("it takes {}", count(p.len()))));
+                    }
+                    (Some(p), Some(_)) => p,
                 };
-                (FnRef::Import(i, name.to_string()), ty.clone())
-            }
-            None => match self.by_name.get(name) {
-                Some(&i) if scope.names.iter().all(|(n, ..)| n != name) || args.is_some() => {
-                    self.calls.insert(i);
-                    (FnRef::Own(i), self.fns[i].clone())
+                if ty.effect {
+                    self.effect(&shown, span)?;
                 }
-                _ => {
-                    if let Some(b) = BUILTINS.iter().find(|b| b.0 == name) {
-                        return self.builtin(b, span, args, whole, scope);
-                    }
-                    if scope.names.iter().any(|(n, ..)| n == name) {
-                        return Err(Diag::error(span, format!("`{name}` is a value, not a function")));
-                    }
-                    let d = Diag::error(span, format!("there is nothing called `{name}` here"));
-                    if self.modules.iter().any(|m| m.name == name) {
-                        return Err(d.help(format!("use one of the module's functions, as in `{name}.example(...)`")));
-                    }
-                    if let Some(m) = self.modules.iter().find(|m| m.exports.contains_key(name)) {
-                        return Err(d.help(format!("did you mean `{}.{name}`?", m.name)));
-                    }
-                    let names = self.by_name.keys().copied().chain(scope.names.iter().map(|(n, ..)| n.as_str()));
-                    let near = closest(name, names.chain(BUILTINS.iter().map(|b| b.0)));
-                    return Err(match near {
-                        Some(n) => d.help(format!("did you mean `{n}`?")),
-                        None => d,
-                    });
-                }
-            },
-        };
-        let of = match &target {
-            FnRef::Own(i) => Origin::Function(self.starts[*i]),
-            FnRef::Import(i, _) => Origin::Module(self.modules[*i].name.clone()),
-        };
-        self.facts.push(Name { span, name: name.to_string(), ty: ty.clone(), of });
-        let params = match (&ty.params, args) {
-            (None, None) => &vec![],
-            (None, Some(_)) => {
-                return Err(Diag::error(whole, format!("`{shown}` is a constant"))
-                    .help(format!("use it without parentheses: `{shown}`")));
+                let args = self.args(&shown, params, args.unwrap_or(&[]), whole, scope)?;
+                Ok(TExpr { kind: TKind::Call(id, types, args), ty: ty.result, span: whole })
             }
-            (Some(p), None) => {
-                return Err(Diag::error(span, format!("`{shown}` is a function, and needs its arguments"))
-                    .help(format!("it takes {}", count(p.len()))));
-            }
-            (Some(p), Some(_)) => p,
-        };
-        let args = self.args(&shown, params, args.unwrap_or(&[]), whole, scope)?;
-        Ok(TExpr { kind: TKind::Call(target, args), ty: ty.result })
+        }
     }
 
     fn args(&mut self, name: &str, params: &[Ty], args: &[Expr], span: Span, scope: &mut Scope) -> Res<Vec<TExpr>> {
@@ -781,12 +1322,85 @@ impl Checker<'_> {
                 format!("`{name}` takes {}, but this call has {}", count(params.len()), args.len()),
             ));
         }
-        args.iter().zip(params).map(|(a, p)| self.expr_of(a, p, scope)).collect()
+        // Functions are read last, when the other arguments have settled the types of their parameters.
+        let mut out: Vec<Option<TExpr>> = args.iter().map(|_| None).collect();
+        for lambdas in [false, true] {
+            for (i, (a, p)) in args.iter().zip(params).enumerate() {
+                if matches!(a.kind, ExprKind::Lambda(..)) == lambdas {
+                    out[i] = Some(self.argument(a, p, scope)?);
+                }
+            }
+        }
+        Ok(out.into_iter().map(Option::unwrap).collect())
+    }
+
+    /// An argument may also be a function.
+    fn argument(&mut self, e: &Expr, want: &Ty, scope: &mut Scope) -> Res<TExpr> {
+        match (&e.kind, self.solver.shallow(want)) {
+            (ExprKind::Lambda(params, body), wanted) => {
+                let ty = match wanted {
+                    Ty::Fn(f) => *f,
+                    Ty::Var(_) => FnTy {
+                        params: Some(params.iter().map(|_| self.solver.fresh(Kind::Any)).collect()),
+                        result: self.solver.fresh(Kind::Any),
+                        effect: false,
+                    },
+                    t => {
+                        return Err(Diag::error(
+                            e.span,
+                            format!("this should be {}, not a function", self.solver.describe(&t)),
+                        ));
+                    }
+                };
+                let tys = ty.params.clone().unwrap_or_default();
+                if tys.len() != params.len() {
+                    let message = format!("this function gets {}, but takes {}", count(tys.len()), params.len());
+                    return Err(Diag::error(e.span, message));
+                }
+                let depth = scope.names.len();
+                let outer = (std::mem::replace(&mut self.may, ty.effect), self.did);
+                let mut patterns = Vec::new();
+                for (p, t) in params.iter().zip(&tys) {
+                    let pattern = self.pattern(p, t, scope, true)?;
+                    if refutable(&pattern, t, &self.solver, &self.world.datas) {
+                        return Err(Diag::error(p.span, "this has to match every value")
+                            .help("use a name here, and `match` in the function"));
+                    }
+                    patterns.push(pattern);
+                }
+                let body = self.expr_of(body, &ty.result, scope)?;
+                (self.may, self.did) = outer;
+                scope.names.truncate(depth);
+                let case = TCase { patterns, guard: None, body, span: e.span };
+                let whole = Ty::Fn(Box::new(ty.clone()));
+                self.expect(want, &whole, e.span)?;
+                Ok(TExpr { kind: TKind::Lambda(Rc::new(Lambda { case, ty })), ty: whole, span: e.span })
+            }
+            (ExprKind::Name { module, name }, Ty::Fn(_)) => {
+                let (kind, ty) = match self.meaning(module.as_deref(), name, e.span, true, scope)? {
+                    Meaning::Local(id, ty) => (TKind::Local(id), ty),
+                    Meaning::Function(id, ty) => {
+                        let (types, ty) = self.instance(&ty);
+                        let params = Some(ty.params.clone().unwrap_or_default());
+                        (TKind::Function(id, types), Ty::Fn(Box::new(FnTy { params, ..ty })))
+                    }
+                    Meaning::Builtin(b) => {
+                        let names = ["x", "y", "z"][..b.1].join(", ");
+                        let left = if b.1 == 1 { names.clone() } else { format!("({names})") };
+                        return Err(Diag::error(e.span, format!("the built-in `{name}` can't be passed itself"))
+                            .help(format!("write `{left} => {name}({names})`")));
+                    }
+                };
+                self.expect(want, &ty, e.span)?;
+                Ok(TExpr { kind, ty, span: e.span })
+            }
+            _ => self.expr_of(e, want, scope),
+        }
     }
 
     fn builtin(
         &mut self,
-        b: &(&'static str, usize, Kind),
+        b: &'static (&'static str, usize, Kind),
         span: Span,
         args: Option<&[Expr]>,
         whole: Span,
@@ -802,51 +1416,99 @@ impl Checker<'_> {
             "from_bits" => Ty::I64,
             _ => self.solver.fresh(kind),
         };
-        let args = self.args(name, &vec![ty.clone(); arity], args, whole, scope)?;
-        let params = Some(vec![ty.clone(); arity]);
+        let params = match name {
+            "slice" => vec![ty.clone(), Ty::I32, Ty::I32],
+            "byte" => vec![Ty::I32],
+            _ => vec![ty.clone(); arity],
+        };
+        let args = self.args(name, &params, args, whole, scope)?;
         let result = match name {
             "to_bits" => Ty::I64,
             "from_bits" => Ty::F64,
+            "len" => Ty::I32,
+            "byte" => Ty::Bytes,
             n if CONVERSIONS.contains(&n) => Ty::from_name(n).unwrap(),
             _ => ty,
         };
-        let ty = FnTy { params, result: result.clone() };
+        let ty = FnTy { params: Some(params), result: result.clone(), effect: false };
         self.facts.push(Name { span, name: name.to_string(), ty, of: Origin::Builtin });
-        Ok(TExpr { kind: TKind::Builtin(name, args), ty: result })
+        Ok(TExpr { kind: TKind::Builtin(name, args), ty: result, span: whole })
     }
 
-    fn finish_case(&self, case: &mut TCase) {
+    /// Only a type that nothing decided or cares about can still be unknown here, so any will do.
+    fn known(&self, ty: &Ty) -> Ty {
+        match self.solver.finish(ty) {
+            Some(t) => t,
+            None => match self.solver.shallow(ty) {
+                Ty::Var(_) => Ty::I32,
+                t => t.map(&mut |p| self.known(p)),
+            },
+        }
+    }
+
+    fn finish_case(&mut self, case: &mut TCase) {
         case.patterns.iter_mut().for_each(|p| self.finish_pattern(p));
         if let Some(g) = &mut case.guard {
-            self.finish_expr(g);
+            self.finish_expr(g, false);
         }
-        self.finish_expr(&mut case.body);
+        self.finish_expr(&mut case.body, false);
     }
 
     fn finish_pattern(&self, p: &mut TPat) {
         match p {
             TPat::Number(_, ty) => *ty = self.solver.finish(ty).unwrap(),
-            TPat::Tuple(parts) | TPat::Or(parts) => parts.iter_mut().for_each(|p| self.finish_pattern(p)),
+            TPat::Tuple(parts) | TPat::Or(parts) | TPat::Case(_, parts) | TPat::List(parts, _) => {
+                parts.iter_mut().for_each(|p| self.finish_pattern(p))
+            }
             _ => {}
         }
     }
 
-    fn finish_expr(&self, e: &mut TExpr) {
-        // Only a value that nothing produces or uses can still be unknown here, so any type will do.
-        e.ty = self.solver.finish(&e.ty).unwrap_or(Ty::I32);
+    /// `argument` says whether this may be a function.
+    fn finish_expr(&mut self, e: &mut TExpr, argument: bool) {
+        e.ty = self.known(&e.ty);
+        let stored = |t: &Ty| t.any(&|t| matches!(t, Ty::Fn(_)));
+        if stored(&e.ty) && !argument {
+            self.errors.push(Diag::error(e.span, STORED));
+            return;
+        }
         match &mut e.kind {
             TKind::Match(_, cases) => cases.iter_mut().for_each(|c| self.finish_case(c)),
             TKind::Block(bindings, _) => bindings.iter_mut().for_each(|(p, _)| self.finish_pattern(p)),
+            TKind::Lambda(l) => {
+                let l = Rc::make_mut(l);
+                l.ty = l.ty.map(&mut |t| self.known(t));
+                self.finish_case(&mut l.case);
+            }
+            TKind::Call(_, types, _) | TKind::Function(_, types) => {
+                types.iter_mut().for_each(|t| *t = self.known(t));
+                if types.iter().any(stored) {
+                    self.errors.push(Diag::error(e.span, STORED));
+                }
+            }
             _ => {}
         }
-        e.each_child(&mut |c| self.finish_expr(c));
+        let call = matches!(e.kind, TKind::Call(..) | TKind::CallLocal(..));
+        e.each_child(&mut |c| self.finish_expr(c, call));
     }
 }
 
-fn refutable(p: &TPat) -> bool {
+fn refutable(p: &TPat, ty: &Ty, solver: &Solver, datas: &[Data]) -> bool {
     match p {
         TPat::Any | TPat::Bind(_) => false,
-        TPat::Tuple(parts) => parts.iter().any(refutable),
+        TPat::List(items, rest) => !items.is_empty() || rest.is_none(),
+        TPat::Tuple(parts) => match solver.shallow(ty) {
+            Ty::Tuple(tys) => parts.iter().zip(&tys).any(|(p, t)| refutable(p, t, solver, datas)),
+            _ => true,
+        },
+        TPat::Case(n, parts) => match solver.shallow(ty) {
+            Ty::Data(id, _, args) if datas[id].cases.len() == 1 => {
+                let data = &datas[id];
+                let tys = data.cases[*n].1.iter().map(|f| f.with(&data.params, &args));
+                parts.iter().zip(tys).any(|(p, t)| refutable(p, &t, solver, datas))
+            }
+            _ => true,
+        },
         _ => true,
     }
 }

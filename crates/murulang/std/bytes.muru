@@ -1,0 +1,190 @@
+# Text and other bytes. Text is in UTF-8, where letters outside of English take more than one byte.
+
+# The parts between each `separator`, a single byte such as `','`
+export split : (bytes, i32) -> [bytes]
+split(text, separator) = split_from(text, separator, 0, [])
+
+split_from : (bytes, i32, i32, [bytes]) -> [bytes]
+split_from(text, separator, at, out) =
+  if at == len(text) then
+    out ++ [text]
+  else if text[at] == separator then
+    split_from(slice(text, at + 1, len(text)), separator, 0, out ++ [slice(text, 0, at)])
+  else
+    split_from(text, separator, at + 1, out)
+
+# The lines, without what ends them. A last line that isn't ended counts too.
+export lines : bytes -> [bytes]
+lines("") = []
+lines(text) =
+  n = len(text)
+  split(if text[n - 1] == '\n' then slice(text, 0, n - 1) else text, '\n')
+
+# The parts between spaces, tabs and ends of lines
+export words : bytes -> [bytes]
+words(text) = words_from(text, 0, [])
+
+words_from : (bytes, i32, [bytes]) -> [bytes]
+words_from(text, at, out) =
+  if at < len(text) and not is_space(text[at]) then
+    words_from(text, at + 1, out)
+  else
+    all = if at == 0 then out else out ++ [slice(text, 0, at)]
+    if at == len(text) then all else words_from(slice(text, at + 1, len(text)), 0, all)
+
+# Whether a byte is a space, a tab or the end of a line
+export is_space : i32 -> bool
+is_space(b) = b == ' ' or b >= 9 and b <= 13
+
+# Whether a byte is one of `0` to `9`
+export is_digit : i32 -> bool
+is_digit(b) = b >= '0' and b <= '9'
+
+# One text from several, with `between` between them
+export join : ([bytes], bytes) -> bytes
+join([], _) = ""
+join([first, ..rest], between) = join_onto(rest, between, first)
+
+join_onto : ([bytes], bytes, bytes) -> bytes
+join_onto([], _, out) = out
+join_onto([part, ..rest], between, out) = join_onto(rest, between, out ++ between ++ part)
+
+# Without the spaces around it
+export trim : bytes -> bytes
+trim(text) = trim_end(trim_start(text))
+
+trim_start : bytes -> bytes
+trim_start([b, ..rest]) if is_space(b) = trim_start(rest)
+trim_start(text) = text
+
+trim_end : bytes -> bytes
+trim_end(text) =
+  n = len(text)
+  if n > 0 and is_space(text[n - 1]) then trim_end(slice(text, 0, n - 1)) else text
+
+# Where a byte first occurs
+export find : (bytes, i32) -> Option(i32)
+find(text, b) = find_from(text, b, 0)
+
+find_from : (bytes, i32, i32) -> Option(i32)
+find_from(text, b, at) =
+  if at >= len(text) then None else if text[at] == b then Some(at) else find_from(text, b, at + 1)
+
+# Whether the text starts with the second one
+export starts_with : (bytes, bytes) -> bool
+starts_with(text, start) = slice(text, 0, len(start)) == start
+
+# Whether the text ends with the second one
+export ends_with : (bytes, bytes) -> bool
+ends_with(text, end) = len(text) >= len(end) and slice(text, len(text) - len(end), len(text)) == end
+
+# Whether `part` occurs anywhere
+export contains : (bytes, bytes) -> bool
+contains(text, part) = contains_from(text, part, 0)
+
+contains_from : (bytes, bytes, i32) -> bool
+contains_from(text, part, at) =
+  if at + len(part) > len(text) then false
+  else if slice(text, at, at + len(part)) == part then true
+  else contains_from(text, part, at + 1)
+
+# Each byte replaced by what `f` makes of it
+export map : (bytes, i32 -> i32) -> bytes
+map(text, f) = map_onto(text, f, "")
+
+map_onto : (bytes, i32 -> i32, bytes) -> bytes
+map_onto("", _, out) = out
+map_onto([b, ..rest], f, out) = map_onto(rest, f, out ++ byte(f(b)))
+
+# With small letters for the capitals of the English alphabet
+export lower : bytes -> bytes
+lower(text) = map(text, b => if b >= 'A' and b <= 'Z' then b + 32 else b)
+
+# The text with its letters from a to z in capitals
+export upper : bytes -> bytes
+upper(text) = map(text, b => if b >= 'a' and b <= 'z' then b - 32 else b)
+
+# The text, a number of times: `repeat("ab", 3)` is `"ababab"`
+export repeat : (bytes, i32) -> bytes
+repeat(text, times) = repeat_onto(text, times, "")
+
+repeat_onto : (bytes, i32, bytes) -> bytes
+repeat_onto(text, times, out) = if times < 1 then out else repeat_onto(text, times - 1, out ++ text)
+
+# With spaces before it, to be at least `width` bytes long
+export pad_left : (bytes, i32) -> bytes
+pad_left(text, width) = repeat(" ", width - len(text)) ++ text
+
+# With spaces after it, to be at least `width` bytes long
+export pad_right : (bytes, i32) -> bytes
+pad_right(text, width) = text ++ repeat(" ", width - len(text))
+
+# The characters: the bytes of one letter stay together
+export characters : bytes -> [bytes]
+characters(text) = characters_onto(text, [])
+
+characters_onto : (bytes, [bytes]) -> [bytes]
+characters_onto("", out) = out
+characters_onto(text, out) =
+  n = character_end(text, 1)
+  characters_onto(slice(text, n, len(text)), out ++ [slice(text, 0, n)])
+
+character_end : (bytes, i32) -> i32
+character_end(text, at) =
+  if at < len(text) and text[at] & 0xc0 == 0x80 then character_end(text, at + 1) else at
+
+# The digits of a whole number
+export from_int : i64 -> bytes
+from_int(n) if n < 0 = if n == -n then "-9223372036854775808" else "-" ++ from_int(-n)
+from_int(n) if n < 10 = byte('0' + i32(n))
+from_int(n) = from_int(n / 10) ++ byte('0' + i32(n % 10))
+
+# A number with a fixed number of digits after the point
+export from_float : (f64, i32) -> bytes
+from_float(x, digits) if x != x = "nan"
+from_float(x, digits) if x < 0 = "-" ++ from_float(-x, digits)
+from_float(x, digits) if x > 9e15 = if x > 1.7976931348623157e308 then "inf" else from_int(i64(x))
+from_float(x, digits) =
+  scale = power(max(0, min(digits, 15)))
+  whole = i64(x)
+  part = i64((x - f64(whole)) * f64(scale) + 0.5)
+  # Rounding up may reach the next whole number.
+  (units, rest) = if part >= scale then (whole + 1, part - scale) else (whole, part)
+  if scale == 1 then from_int(units) else from_int(units) ++ "." ++ slice(from_int(scale + rest), 1, 17)
+
+power : i32 -> i64
+power(0) = 1
+power(n) = 10 * power(n - 1)
+
+# The whole number that the text is, if it is one
+export to_int : bytes -> Option(i64)
+to_int("-" ++ digits) =
+  match to_int_from(digits, 0, false)
+    Some(n) -> Some(-n)
+    None -> None
+to_int(digits) = to_int_from(digits, 0, false)
+
+to_int_from : (bytes, i64, bool) -> Option(i64)
+to_int_from("", n, any) = if any then Some(n) else None
+to_int_from([b, ..rest], n, _) =
+  if is_digit(b) and n <= 922337203685477580 then
+    next = n * 10 + i64(b - '0')
+    if next < 0 then None else to_int_from(rest, next, true)
+  else
+    None
+
+# The number that the text is, such as `-1.5`
+export to_float : bytes -> Option(f64)
+to_float("-" ++ rest) =
+  match to_float_from(rest, 0, 0, false)
+    Some(x) -> Some(-x)
+    None -> None
+to_float(text) = to_float_from(text, 0, 0, false)
+
+# `scale` is 0 before the point.
+to_float_from : (bytes, f64, f64, bool) -> Option(f64)
+to_float_from("", x, scale, any) = if any then Some(if scale == 0 then x else x / scale) else None
+to_float_from("." ++ rest, x, 0, any) = to_float_from(rest, x, 1, any)
+to_float_from([b, ..rest], x, scale, _) if is_digit(b) =
+  to_float_from(rest, x * 10 + f64(b - '0'), scale * 10, true)
+to_float_from(_, _, _, _) = None

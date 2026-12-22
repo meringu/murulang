@@ -1,7 +1,9 @@
 # Around 2011, people found that tiny formulas on whole numbers can make music.
 # Change the numbers while it plays.
+import std/browser
 
-export sound : f64 -> f64
-sound(t) = f64(tune(i32(t * 8000)) & 255) / 128 - 1
+main! = browser.play!(bytebeat)
+
+bytebeat(t) = f64(tune(i32(t * 8000)) & 255) / 128 - 1
 
 tune(t) = t * ((t >> 12 | t >> 8) & 63 & t >> 4)

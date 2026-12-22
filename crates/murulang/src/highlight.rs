@@ -16,12 +16,17 @@ pub fn html(src: &str) -> String {
                 i += 1;
             }
             "c"
-        } else if c == b'"' {
+        } else if c == b'"' || c == b'\'' {
             i += 1;
-            while i < bytes.len() && bytes[i] != b'"' && bytes[i] != b'\n' {
+            while i < bytes.len() && bytes[i] != c && bytes[i] != b'\n' {
+                // What an escape stands for can't end the text.
+                i += if bytes[i] == b'\\' && bytes.get(i + 1).is_some_and(|b| *b != b'\n') { 2 } else { 1 };
+            }
+            i = i.min(bytes.len());
+            while !src.is_char_boundary(i) {
                 i += 1;
             }
-            if bytes.get(i) == Some(&b'"') {
+            if bytes.get(i) == Some(&c) {
                 i += 1;
             }
             "s"
@@ -38,10 +43,18 @@ pub fn html(src: &str) -> String {
             while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
                 i += 1;
             }
+            if bytes.get(i) == Some(&b'!') && bytes.get(i + 1) != Some(&b'=') {
+                i += 1;
+            }
             let word = &src[start..i];
-            if WORDS.contains(&word) {
+            let line = &src[src[..start].rfind('\n').map_or(0, |n| n + 1)..start];
+            let head = line.starts_with("import ") || line.starts_with("host ");
+            if WORDS.contains(&word) || head && ["as", "from"].contains(&word) {
                 "k"
-            } else if Ty::from_name(word).is_some() {
+            } else if bytes.get(i) == Some(&b'.') || start > 0 && bytes[start - 1] == b'/' {
+                // A library, such as `bytes`
+                ""
+            } else if Ty::from_name(word).is_some() || word.starts_with(|c: char| c.is_ascii_uppercase()) {
                 "t"
             } else if start == 0 || bytes[start - 1] == b'\n' {
                 "d"

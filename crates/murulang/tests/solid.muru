@@ -1,7 +1,7 @@
 # Solid shapes. Each one gives the distance from a point to its surface: negative inside, positive outside.
 # Shapes are centred on (0, 0, 0), and z points up.
 
-import math from "math.wasm"
+import std/math
 
 type Vec = (f64, f64, f64)
 

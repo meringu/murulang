@@ -1,11 +1,13 @@
 # A clock that starts at ten past ten and runs sixty times too fast.
-import math from "math.wasm"
-import color from "color.wasm"
+import "canvas.muru"
+import std/math
+import "color.muru"
 
 type Color = (f64, f64, f64)
 
-export pixel : (f64, f64, f64) -> Color
-pixel(px, py, t) =
+main! = canvas.animate!(clock)
+
+clock(px, py, t) =
   x = px - 0.5
   y = 0.5 - py
   minutes = 610 + t

@@ -1,8 +1,9 @@
-# Where the binary digits of x and y have no 1 in common, colour the point.
-# That is all it takes.
+# Colours the points where the binary digits of x and y have no 1 in common.
+import "canvas.muru"
 
-export pixel : (f64, f64) -> (f64, f64, f64)
-pixel(x, y) = cell(i32(x * 256), i32(y * 256))
+main! = canvas.picture!(sierpinski)
+
+sierpinski(x, y) = cell(i32(x * 256), i32(y * 256))
 
 cell(x, y) if x & y == 0 = (0.98, 0.75 - f64(y) / 500, 0.2 + f64(x) / 600)
 cell(_, _) = (0.1, 0.12, 0.18)

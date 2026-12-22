@@ -1,0 +1,29 @@
+# The program itself, and what it was started with
+
+import std/wasi
+
+# The arguments, without the program's own name. `main!(args)` gets the same.
+export args! : [bytes]
+args! =
+  match wasi.args!
+    [] -> []
+    [_, ..rest] -> rest
+
+# The name that the program was started by
+export name! : bytes
+name! =
+  match wasi.args!
+    [] -> ""
+    [name, ..] -> name
+
+# A variable of the environment
+export env! : bytes -> Option(bytes)
+env!(name) = wasi.env!(name)
+
+# Every variable of the environment, as `NAME=value`
+export environment! : [bytes]
+environment! = wasi.environment!
+
+# Ends the program here. 0 says that all went well.
+export exit! : i32 -> ()
+exit!(code) = wasi.exit!(code)

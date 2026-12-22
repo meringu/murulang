@@ -1,0 +1,39 @@
+# Clocks and dates. Times are in nanoseconds: a second has 1_000_000_000.
+
+import std/wasi
+
+# The time since the start of 1970, in UTC
+export now! : i64
+now! = wasi.clock!(0)
+
+# A clock that only goes forward, to measure how long something takes
+export timer! : i64
+timer! = wasi.clock!(1)
+
+# Waits for some nanoseconds
+export sleep! : i64 -> ()
+sleep!(nanoseconds) = if nanoseconds > 0 then wasi.sleep!(nanoseconds) else ()
+
+# The year, month and day of a time, in UTC
+export date : i64 -> (i32, i32, i32)
+date(time) =
+  # Counted from the 1st of March of the year 0, so that leap days come last
+  z = floor_div(time, 86_400_000_000_000) + 719468
+  era = floor_div(z, 146097)
+  of_era = z - era * 146097
+  year = (of_era - of_era / 1460 + of_era / 36524 - of_era / 146096) / 365
+  of_year = of_era - (365 * year + year / 4 - year / 100)
+  m = (5 * of_year + 2) / 153
+  day = of_year - (153 * m + 2) / 5 + 1
+  month = if m < 10 then m + 3 else m - 9
+  (i32(year + era * 400 + i64(month <= 2)), i32(month), i32(day))
+
+# The hour, minute and second of a time, in UTC
+export clock : i64 -> (i32, i32, i32)
+clock(time) =
+  all = floor_div(time, 1_000_000_000)
+  seconds = i32(all - floor_div(all, 86400) * 86400)
+  (seconds / 3600, seconds / 60 % 60, seconds % 60)
+
+floor_div : (i64, i64) -> i64
+floor_div(a, b) = if a % b < 0 then a / b - 1 else a / b

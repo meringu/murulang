@@ -1,0 +1,66 @@
+# Games: a state, a function that gives the next one 60 times a second, and one that draws it. Made with `std/browser`.
+import std/browser
+
+# Starts a game. `step` gives the next state, 60 times a second, from the last one and the keys that are down.
+# `draw!` shows a state.
+export play! : (s, (s, i32) -> s, s ->! ()) -> ()
+play!(start, step, draw!) =
+  browser.capture_keys!
+  browser.run!((start, (0, 0), (0, 0)), (game, event) => next!(game, event, step, draw!))
+
+# The state of the game; the keys that are down, and those pressed since the last step; the time of the last frame, and how
+# many steps are still to take, which can be a part of one.
+next! : ((s, (i32, i32), (f64, f64)), browser.Event, (s, i32) -> s, s ->! ()) -> (s, (i32, i32), (f64, f64))
+next!((state, (down, pressed), (last, owed)), browser.Frame(time), step, draw!) =
+  all = owed + max(0, time - last) * 60
+  steps = i32(all)
+  after = take(state, down | pressed, steps, step)
+  draw!(after)
+  # A quick press counts for the next step, even if the key is up again by then.
+  (after, (down, if steps > 0 then 0 else pressed), (time, all - f64(steps)))
+next!((state, (down, pressed), times), event, _, _) =
+  match event
+    browser.KeyDown(name) -> (state, (down | key(name), pressed | key(name)), times)
+    browser.KeyUp(name) -> (state, (down & (key(name) ^ -1), pressed), times)
+    browser.PointerDown(_, _) -> (state, (down | space, pressed | space), times)
+    browser.PointerUp(_, _) -> (state, (down & (space ^ -1), pressed), times)
+    _ -> (state, (down, pressed), times)
+
+take : (s, i32, i32, (s, i32) -> s) -> s
+take(state, _, 0, _) = state
+take(state, keys, steps, step) = take(step(state, keys), keys, steps - 1, step)
+
+# Keys are the bits of one number.
+key : bytes -> i32
+key(name) =
+  match name
+    "ArrowLeft" | "KeyA" -> left
+    "ArrowRight" | "KeyD" -> right
+    "ArrowUp" | "KeyW" -> up
+    "ArrowDown" | "KeyS" -> down
+    "Space" -> space
+    _ -> 0
+
+# Left, or A
+export left : i32
+left = 1
+# Right, or D
+export right : i32
+right = 2
+# Up, or W
+export up : i32
+up = 4
+# Down, or S
+export down : i32
+down = 8
+# Space, or touching the picture
+export space : i32
+space = 16
+
+# Whether a key is down
+export held : (i32, i32) -> bool
+held(keys, key) = keys & key != 0
+
+# -1 while left is down, 1 while right is, and 0 otherwise
+export across : i32 -> f64
+across(keys) = f64(keys >> 1 & 1) - f64(keys & 1)

@@ -1,13 +1,15 @@
 # Ray marching: from the eye, step along each ray by the distance to the
-# nearest thing. That can never go through anything.
-import math from "math.wasm"
-import vec from "vec.wasm"
-import color from "color.wasm"
+# nearest thing. Nothing is closer than that, so a step can't go through it.
+import "canvas.muru"
+import std/math
+import "vec.muru"
+import "color.muru"
 
 type Vec = (f64, f64, f64)
 
-export pixel : (f64, f64, f64) -> Vec
-pixel(x, y, t) =
+main! = canvas.animate!(spheres)
+
+spheres(x, y, t) =
   eye = (0, 1.2, -4)
   ray = vec.normalize((x - 0.5, 0.36 - y, 0.9))
   far = march(eye, ray, t, 0, 0)

@@ -1,12 +1,12 @@
 //! Expressions to stack code. Self-recursion in tail position becomes a loop.
 
 use crate::ir::{Body, Const, E, FnId, Func, Local};
-use crate::opt;
-use crate::wasm::{Code, Instr, Module, ValTy, op};
+use crate::opt::{self, Facts};
+use crate::wasm::{Code, Import, Instr, Memory, Module, ValTy, mem, op};
 use std::collections::HashMap;
 
 /// Generates code for everything the exports need.
-pub fn generate(funcs: &[Func], interface: String) -> Module {
+pub fn generate(funcs: &[Func], data: Vec<u8>, data_start: i32, interface: String) -> Module {
     let mut order: Vec<FnId> = (0..funcs.len()).filter(|&i| funcs[i].export.is_some()).collect();
     let mut at = 0;
     while at < order.len() {
@@ -16,6 +16,19 @@ pub fn generate(funcs: &[Func], interface: String) -> Module {
             }
         }
         at += 1;
+    }
+    order.sort_by_key(|&f| !matches!(funcs[f].body, Body::Host { .. }));
+    let mut table: Vec<FnId> = Vec::new();
+    for &f in &order {
+        if let Body::Ir(e) = &funcs[f].body {
+            e.visit(&mut |e| {
+                if let E::Slot(f) = e
+                    && !table.contains(f)
+                {
+                    table.push(*f);
+                }
+            });
+        }
     }
     let mut place = vec![usize::MAX; funcs.len()];
     order.iter().enumerate().for_each(|(new, &old)| place[old] = new);
@@ -27,53 +40,72 @@ pub fn generate(funcs: &[Func], interface: String) -> Module {
             shared[f] = g.len() > 1;
         }
     }
-    let results: Vec<Vec<ValTy>> = funcs.iter().map(|f| f.results.clone()).collect();
-    let funcs = order
-        .iter()
-        .map(|&id| {
-            let f = &funcs[id];
-            let (locals, mut body) = match &f.body {
-                Body::Raw(code) => (f.locals[f.params..].to_vec(), code.clone()),
-                Body::Ir(e) => {
-                    let mut g = Gen {
-                        id,
-                        func: f,
-                        results: &results,
-                        group: &group,
-                        mutual: shared[id],
-                        out: Vec::new(),
-                        place: (0..f.params).map(|p| (p, p as u32)).collect(),
-                        slots: Vec::new(),
-                        free: Vec::new(),
-                        depth: 0,
-                        total: None,
-                    };
-                    g.function(e);
-                    (g.slots, g.out)
-                }
-            };
-            for i in &mut body {
-                if let Instr::Call(f) | Instr::ReturnCall(f) = i {
-                    *f = place[*f];
-                }
+    let facts = Facts::new(funcs);
+    let mut imports = Vec::new();
+    let mut memory = !data.is_empty();
+    let mut codes = Vec::new();
+    for &id in &order {
+        let f = &funcs[id];
+        let (locals, mut body) = match &f.body {
+            Body::Host { module, field, .. } => {
+                imports.push(Import {
+                    module: module.clone(),
+                    field: field.clone(),
+                    name: f.name.clone(),
+                    params: f.locals.clone(),
+                    results: f.results.clone(),
+                });
+                // The host looks there for what it is given the address of.
+                memory = true;
+                continue;
             }
-            Code {
-                name: f.name.clone(),
-                params: f.locals[..f.params].to_vec(),
-                results: f.results.clone(),
-                locals,
-                body,
-                export: f.export.clone(),
+            Body::Raw(code) => (f.locals[f.params..].to_vec(), code.clone()),
+            Body::Ir(e) => {
+                let mut g = Gen {
+                    id,
+                    func: f,
+                    facts: &facts,
+                    table: &table,
+                    group: &group,
+                    mutual: shared[id],
+                    out: Vec::new(),
+                    place: (0..f.params).map(|p| (p, p as u32)).collect(),
+                    slots: Vec::new(),
+                    free: Vec::new(),
+                    depth: 0,
+                    total: None,
+                };
+                g.function(e);
+                (g.slots, g.out)
             }
-        })
-        .collect();
-    Module { funcs, interface }
+        };
+        for i in &mut body {
+            match i {
+                Instr::Call(f) | Instr::ReturnCall(f) => *f = place[*f],
+                Instr::Mem(o, _) => memory |= mem::uses_memory(*o),
+                _ => {}
+            }
+        }
+        codes.push(Code {
+            name: f.name.clone(),
+            params: f.locals[..f.params].to_vec(),
+            results: f.results.clone(),
+            locals,
+            body,
+            export: f.export.clone(),
+        });
+    }
+    let table = table.into_iter().map(|f| place[f]).collect();
+    let memory = memory.then_some(Memory { start: data_start, data });
+    Module { imports, funcs: codes, memory, table, interface }
 }
 
 struct Gen<'a> {
     id: FnId,
     func: &'a Func,
-    results: &'a [Vec<ValTy>],
+    facts: &'a Facts,
+    /// The functions that the host calls by their place here.
+    table: &'a [FnId],
     group: &'a [usize],
     /// Whether other functions are part of this one's recursion.
     mutual: bool,
@@ -117,7 +149,10 @@ impl Gen<'_> {
             E::Call(f, _) => *f == self.id,
             E::If(_, a, b) => self.loops(a, collect) || self.loops(b, collect),
             E::Let(_, _, b) => self.loops(b, collect),
-            E::Op2(o, a, b) if Some(*o) == collect => self.loops(a, collect) || self.loops(b, collect),
+            // Collecting works out the side without the call first.
+            E::Op2(o, a, b) if Some(*o) == collect => {
+                self.loops(b, collect) || self.loops(a, collect) && !self.facts.ordered(b)
+            }
             _ => false,
         }
     }
@@ -220,7 +255,8 @@ impl Gen<'_> {
     /// Starts this function again with new arguments.
     fn again(&mut self, args: &[E]) {
         // All arguments are worked out before any parameter changes.
-        let aligned = args.len() == self.func.params;
+        let single = |a: &E| a.types(&self.func.locals, &self.facts.results).len() == 1;
+        let aligned = args.len() == self.func.params && args.iter().all(single);
         let mut set = Vec::new();
         for (i, a) in args.iter().enumerate() {
             if aligned && *a == E::Local(i) {
@@ -297,7 +333,7 @@ impl Gen<'_> {
                     self.out.push(Instr::Select);
                 } else {
                     self.condition(c);
-                    self.out.push(Instr::If(e.types(&self.func.locals, self.results)));
+                    self.out.push(Instr::If(e.types(&self.func.locals, &self.facts.results)));
                     self.value(a);
                     self.out.push(Instr::Else);
                     self.value(b);
@@ -310,6 +346,14 @@ impl Gen<'_> {
                 self.out.push(Instr::Call(*f));
             }
             E::Multi(items) => items.iter().for_each(|i| self.value(i)),
+            E::Mem(o, offset, args) => {
+                args.iter().for_each(|a| self.value(a));
+                self.out.push(Instr::Mem(*o, *offset));
+            }
+            E::Slot(f) => {
+                let place = self.table.iter().position(|t| t == f).expect("every function given to the host is listed");
+                self.out.push(Instr::Const(Const::I32(place as i32)));
+            }
         }
     }
 }

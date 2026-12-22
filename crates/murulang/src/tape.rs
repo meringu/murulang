@@ -1,10 +1,12 @@
-//! A function as one flat list of operations, with every call copied in and both sides of every `if` worked out. That
-//! form can be run on points, on whole regions and backwards, and written as GLSL.
+//! A function as one flat list of operations, with every call copied in, loops and lists unrolled, and both sides
+//! of an `if` worked out when the point decides which one counts. That form can be run on points, on whole regions and backwards, and written as GLSL.
 
 use crate::ir::{Body, Const, E, Func};
-use crate::wasm::{Code, Instr, Module, ValTy, op};
-use std::collections::HashMap;
+use crate::lower::Lowered;
+use crate::wasm::{Code, Instr, Module, ValTy, mem, op};
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
+use std::rc::Rc;
 
 /// Distances that come from outside the program, such as those to an imported mesh.
 pub trait Outside {
@@ -62,14 +64,42 @@ pub fn outside_module(index: u32) -> Vec<u8> {
         ],
         export: Some("shape".into()),
     };
-    Module { funcs: vec![code], interface: "shape : ((f64, f64, f64)) -> f64\n".into() }.encode()
+    let interface = "shape : ((f64, f64, f64)) -> f64\n".into();
+    Module { imports: vec![], funcs: vec![code], memory: None, table: vec![], interface }.encode()
 }
 
+/// Marks a constant that stands for an input: a NaN that no program can write.
+pub(crate) const MARK: u64 = 0x7ff8_6b6e_0000_0000;
+
+/// Calls inside calls, and calls in all, before a model counts as one that never ends.
+const MAX_DEPTH: usize = 150;
+const MAX_CALLS: usize = 100_000;
+
+/// Runs a program while compiling, as far as it doesn't depend on the inputs. What does depend on them becomes
+/// operations. So loops end and lists have a length before the tape exists.
 struct Build<'a> {
     funcs: &'a [Func],
     ops: Vec<Op>,
     seen: HashMap<Op, Reg>,
-    stack: Vec<usize>,
+    memory: Memory,
+    depth: usize,
+    calls: usize,
+}
+
+/// What each address holds, with the instruction that loads it. The rest is 0.
+#[derive(Clone)]
+struct Memory {
+    cells: Rc<BTreeMap<i64, (u16, Reg)>>,
+    /// The program's constants, by address. Lists of numbers are among them.
+    bytes: Rc<BTreeMap<i64, u8>>,
+    /// Where unused memory starts.
+    top: i64,
+}
+
+enum Flow {
+    Done(Vec<Reg>),
+    /// The function calls itself as the last thing it does.
+    Again(Vec<Reg>),
 }
 
 impl Build<'_> {
@@ -85,10 +115,41 @@ impl Build<'_> {
         Ok(self.ops.len() as Reg - 1)
     }
 
+    fn known(&self, r: Reg) -> Option<Op> {
+        Some(self.ops[r as usize]).filter(|o| matches!(o, Op::Int(_) | Op::Real(_)))
+    }
+
+    fn whole(&self, r: Reg) -> Result<i64, String> {
+        match self.ops[r as usize] {
+            Op::Int(n) => Ok(n),
+            _ => {
+                Err("a model can't have a list whose length depends on the point or on a number that can be pulled"
+                    .into())
+            }
+        }
+    }
+
+    /// An operation, or its result if that is known already.
+    fn work(&mut self, code: u16, a: Reg, b: Option<Reg>) -> Result<Reg, String> {
+        let known = self.known(a).zip(b.map_or(Some(Op::Int(0)), |b| self.known(b)));
+        if let Some(done) = known.and_then(|(x, y)| fold(code, x, y)) {
+            return self.push(done);
+        }
+        self.push(match b {
+            Some(b) => Op::Two(code, a, b),
+            None => Op::One(code, a),
+        })
+    }
+
     fn call(&mut self, id: usize, args: Vec<Reg>) -> Result<Vec<Reg>, String> {
         let f = &self.funcs[id];
-        if self.stack.contains(&id) {
-            return Err(format!("a model can't use recursion yet, and `{}` does", f.name));
+        self.calls += 1;
+        if self.depth == MAX_DEPTH || self.calls > MAX_CALLS {
+            return Err(format!(
+                "`{}` calls itself too often. In a model, what ends the repeating has to be a whole number, such as an \
+                 `i32` that counts down",
+                f.name
+            ));
         }
         let e = match &f.body {
             Body::Ir(e) => e,
@@ -97,16 +158,79 @@ impl Build<'_> {
                     Instr::Const(Const::I64(n)) if n & !0xffff_ffff == OUTSIDE => Some(*n as u32),
                     _ => None,
                 });
-                let index = mark.ok_or_else(|| format!("a model can't use `{}` yet, because it has a loop", f.name))?;
+                let index = mark
+                    .ok_or_else(|| format!("a model can't use `{}`, because it comes from a `.wasm` file", f.name))?;
                 return Ok(vec![self.push(Op::Outside(index, [args[0], args[1], args[2]]))?]);
             }
+            Body::Host { .. } => return Err(format!("a model can't use `{}`", f.name)),
         };
+        // Nothing is ever freed or changed in place here, so nobody has to count who holds a block.
+        match f.name.as_str() {
+            "dup!" | "release!" | "free!" => return Ok(vec![]),
+            "fits!" => return Ok(vec![self.push(Op::Int(0))?]),
+            _ => {}
+        }
+        self.depth += 1;
         let mut locals = args;
-        locals.resize(f.locals.len(), 0);
-        self.stack.push(id);
-        let out = self.expr(e, &mut locals);
-        self.stack.pop();
-        out
+        let out = loop {
+            locals.resize(f.locals.len(), 0);
+            match self.last(e, &mut locals, id)? {
+                Flow::Done(out) => break out,
+                Flow::Again(args) => locals = args,
+            }
+            self.calls += 1;
+            if self.calls > MAX_CALLS {
+                return Err(format!("`{}` never stops", f.name));
+            }
+        };
+        self.depth -= 1;
+        Ok(out)
+    }
+
+    /// An expression whose value is the result of function `id`.
+    fn last(&mut self, e: &E, locals: &mut Vec<Reg>, id: usize) -> Result<Flow, String> {
+        match e {
+            E::Let(names, value, body) => {
+                self.bind(names, value, locals)?;
+                self.last(body, locals, id)
+            }
+            E::If(c, a, b) => {
+                let test = self.one(c, locals)?;
+                match self.known(test) {
+                    Some(Op::Int(0)) => self.last(b, locals, id),
+                    Some(_) => self.last(a, locals, id),
+                    None => Ok(Flow::Done(self.both(test, a, b, locals)?)),
+                }
+            }
+            E::Call(to, args) if *to == id => Ok(Flow::Again(self.many(args, locals)?)),
+            e => Ok(Flow::Done(self.expr(e, locals)?)),
+        }
+    }
+
+    fn bind(&mut self, names: &[usize], value: &E, locals: &mut Vec<Reg>) -> Result<(), String> {
+        let value = self.expr(value, locals)?;
+        names.iter().zip(value).for_each(|(l, v)| locals[*l] = v);
+        Ok(())
+    }
+
+    /// Works out both sides of an `if` whose condition isn't known.
+    fn both(&mut self, c: Reg, a: &E, b: &E, locals: &mut Vec<Reg>) -> Result<Vec<Reg>, String> {
+        let before = self.memory.clone();
+        let a = self.expr(a, locals)?;
+        let after = std::mem::replace(&mut self.memory, before);
+        let b = self.expr(b, locals)?;
+        self.memory.top = self.memory.top.max(after.top);
+        if !Rc::ptr_eq(&after.cells, &self.memory.cells) {
+            for (at, (ty, x)) in after.cells.iter() {
+                let new = match self.memory.cells.get(at) {
+                    Some((other, y)) if other == ty && x != y => self.push(Op::Choose(c, *x, *y))?,
+                    Some(_) => continue,
+                    None => *x,
+                };
+                Rc::make_mut(&mut self.memory.cells).insert(*at, (*ty, new));
+            }
+        }
+        a.into_iter().zip(b).map(|(a, b)| if a == b { Ok(a) } else { self.push(Op::Choose(c, a, b)) }).collect()
     }
 
     fn one(&mut self, e: &E, locals: &mut Vec<Reg>) -> Result<Reg, String> {
@@ -126,16 +250,20 @@ impl Build<'_> {
             E::Const(Const::I32(n)) => Op::Int(*n as i64),
             E::Const(Const::I64(n)) => Op::Int(*n),
             E::Const(Const::F32(b)) => Op::Real((f32::from_bits(*b) as f64).to_bits()),
+            E::Const(Const::F64(b)) if b & !0xffff_ffff == MARK => Op::Input(*b as u32),
             E::Const(Const::F64(b)) => Op::Real(*b),
             E::Local(l) => return Ok(vec![locals[*l]]),
-            E::Op1(o, a) => Op::One(*o, self.one(a, locals)?),
+            E::Op1(o, a) => {
+                let a = self.one(a, locals)?;
+                return Ok(vec![self.work(*o, a, None)?]);
+            }
             E::Op2(o, a, b) => {
                 let a = self.one(a, locals)?;
-                Op::Two(*o, a, self.one(b, locals)?)
+                let b = self.one(b, locals)?;
+                return Ok(vec![self.work(*o, a, Some(b))?]);
             }
             E::Let(names, value, body) => {
-                let value = self.expr(value, locals)?;
-                names.iter().zip(value).for_each(|(l, v)| locals[*l] = v);
+                self.bind(names, value, locals)?;
                 return self.expr(body, locals);
             }
             E::Multi(items) => return self.many(items, locals),
@@ -145,17 +273,143 @@ impl Build<'_> {
             }
             E::If(c, a, b) => {
                 let c = self.one(c, locals)?;
-                let a = self.expr(a, locals)?;
-                let b = self.expr(b, locals)?;
-                return a
-                    .into_iter()
-                    .zip(b)
-                    .map(|(a, b)| if a == b { Ok(a) } else { self.push(Op::Choose(c, a, b)) })
-                    .collect();
+                return match self.known(c) {
+                    Some(Op::Int(0)) => self.expr(b, locals),
+                    Some(_) => self.expr(a, locals),
+                    None => self.both(c, a, b, locals),
+                };
             }
+            E::Mem(code, offset, args) => {
+                let args = self.many(args, locals)?;
+                return self.remember(*code, *offset, &args);
+            }
+            E::Slot(_) => return Err("a model can't pass functions to the page".into()),
         };
         Ok(vec![self.push(op)?])
     }
+
+    fn remember(&mut self, code: u16, offset: u32, args: &[Reg]) -> Result<Vec<Reg>, String> {
+        let at = |b: &Self| Ok::<i64, String>(b.whole(args[0])? + offset as i64);
+        match code {
+            mem::GLOBAL_GET => Ok(vec![self.push(Op::Int(self.memory.top))?]),
+            mem::GLOBAL_SET => {
+                self.memory.top = self.whole(args[0])?;
+                Ok(vec![])
+            }
+            // Always enough
+            mem::SIZE => Ok(vec![self.push(Op::Int(0xffff))?]),
+            mem::COPY => {
+                let (to, from, n) = (self.whole(args[0])?, self.whole(args[1])?, self.whole(args[2])?);
+                let moved: Vec<_> = self.memory.cells.range(from..from + n).map(|(k, v)| (k - from + to, *v)).collect();
+                let bytes: Vec<_> = self.memory.bytes.range(from..from + n).map(|(k, v)| (k - from + to, *v)).collect();
+                if !moved.is_empty() {
+                    Rc::make_mut(&mut self.memory.cells).extend(moved);
+                }
+                if !bytes.is_empty() {
+                    Rc::make_mut(&mut self.memory.bytes).extend(bytes);
+                }
+                Ok(vec![])
+            }
+            mem::UNREACHABLE => Err("this model stops with an error, such as reading past the end of a list".into()),
+            mem::STORE_BYTE => Err("a model can't use text".into()),
+            _ if mem::result(code).is_some() => {
+                let at = at(self)?;
+                match self.memory.cells.get(&at) {
+                    Some((ty, r)) if *ty == code => Ok(vec![*r]),
+                    Some(_) => Err("a model can't use text".into()),
+                    None => {
+                        let mut bits = 0;
+                        for (i, b) in self.memory.bytes.range(at..at + width(code)) {
+                            bits |= (*b as u64) << (8 * (i - at));
+                        }
+                        Ok(vec![self.push(match mem::result(code) {
+                            Some(ValTy::F64) if bits & !0xffff_ffff == MARK => Op::Input(bits as u32),
+                            Some(ValTy::F64) => Op::Real(bits),
+                            Some(ValTy::F32) => Op::Real((f32::from_bits(bits as u32) as f64).to_bits()),
+                            Some(ValTy::I32) => Op::Int(bits as i32 as i64),
+                            _ => Op::Int(bits as i64),
+                        })?])
+                    }
+                }
+            }
+            _ if args.len() == 2 => {
+                let at = at(self)?;
+                Rc::make_mut(&mut self.memory.cells).insert(at, (code - 14, args[1]));
+                Ok(vec![])
+            }
+            _ => Err("a model can't use this much memory".into()),
+        }
+    }
+}
+
+/// How many bytes an instruction loads.
+fn width(code: u16) -> i64 {
+    match (code, mem::result(code)) {
+        (mem::LOAD_BYTE, _) => 1,
+        (_, Some(ValTy::F64 | ValTy::I64)) => 8,
+        _ => 4,
+    }
+}
+
+/// The result of an operation on numbers that are known. None if it has to wait, or can't be kept exactly.
+fn fold(code: u16, x: Op, y: Op) -> Option<Op> {
+    let info = op::info(code);
+    let result = if let (Op::Int(x), Op::Int(y)) = (x, y) {
+        let small = info.operand == ValTy::I32;
+        let (bits, sx, sy) = if small { (32, x as i32 as i64, y as i32 as i64) } else { (64, x, y) };
+        let unsigned = |v: i64| if small { v as u32 as u64 } else { v as u64 };
+        let (ux, uy) = (unsigned(x), unsigned(y));
+        let by = (y & (bits - 1)) as u32;
+
+        match info.name.split_once('.').unwrap().1 {
+            "eqz" => (sx == 0) as i64,
+            "eq" => (sx == sy) as i64,
+            "ne" => (sx != sy) as i64,
+            "lt_s" => (sx < sy) as i64,
+            "lt_u" => (ux < uy) as i64,
+            "gt_s" => (sx > sy) as i64,
+            "gt_u" => (ux > uy) as i64,
+            "le_s" => (sx <= sy) as i64,
+            "le_u" => (ux <= uy) as i64,
+            "ge_s" => (sx >= sy) as i64,
+            "ge_u" => (ux >= uy) as i64,
+            "clz" => ux.leading_zeros() as i64 - (64 - bits),
+            "ctz" => (ux.trailing_zeros() as i64).min(bits),
+            "popcnt" => ux.count_ones() as i64,
+            "add" => sx.wrapping_add(sy),
+            "sub" => sx.wrapping_sub(sy),
+            "mul" => sx.wrapping_mul(sy),
+            "div_s" => sx.checked_div(sy)?,
+            "rem_s" => sx.checked_rem(sy)?,
+            "div_u" => ux.checked_div(uy)? as i64,
+            "rem_u" => ux.checked_rem(uy)? as i64,
+            "and" => sx & sy,
+            "or" => sx | sy,
+            "xor" => sx ^ sy,
+            "shl" => sx.wrapping_shl(by),
+            "shr_s" => sx.wrapping_shr(by),
+            "shr_u" => (ux >> by) as i64,
+            "wrap_i64" | "extend_i32_s" => x,
+            "extend_i32_u" => ux as i64,
+            "convert_i32_s" | "convert_i64_s" => return Some(Op::Real((x as f64).to_bits())),
+            _ => return None,
+        }
+    } else {
+        if whole(code) || info.name.contains("reinterpret") {
+            return None;
+        }
+        let bits = |v: Op| match v {
+            Op::Real(b) => f64::from_bits(b),
+            Op::Int(n) => n as f64,
+            _ => f64::NAN,
+        };
+        let v = apply(code, bits(x), bits(y));
+        if is_float(info.result) {
+            return Some(Op::Real(v.to_bits()));
+        }
+        v as i64
+    };
+    Some(Op::Int(if info.result == ValTy::I32 { result as i32 as i64 } else { result }))
 }
 
 fn each_input(op: &mut Op, mut f: impl FnMut(&mut Reg)) {
@@ -215,15 +469,18 @@ pub struct Scratch {
 }
 
 impl Tape {
-    /// The function `id`, which has one real result.
-    pub(crate) fn new(funcs: &[Func], id: usize) -> Result<Tape, String> {
-        let inputs = funcs[id].params;
-        let mut b = Build { funcs, ops: vec![], seen: HashMap::new(), stack: vec![] };
+    /// The function `id`, which takes a point and has one real result. The rest of the `inputs` are marked constants.
+    pub(crate) fn new(program: &Lowered, id: usize, inputs: usize) -> Result<Tape, String> {
+        let funcs = &program.funcs[..];
+        let start = program.data_start as i64;
+        let bytes = Rc::new(program.data.iter().enumerate().map(|(i, b)| (start + i as i64, *b)).collect());
+        let top = (start + program.data.len() as i64 + 15) & !15;
+        let memory = Memory { cells: Rc::default(), bytes, top };
+        let mut b = Build { funcs, ops: vec![], seen: HashMap::new(), memory, depth: 0, calls: 0 };
         for i in 0..inputs {
             b.push(Op::Input(i as u32))?;
         }
-        let args = (0..inputs as Reg).collect();
-        let out = b.call(id, args)?[0];
+        let out = b.call(id, vec![0, 1, 2])?[0];
         let mut ops = b.ops;
         ops.truncate(out as usize + 1);
         if (out as usize) < inputs {

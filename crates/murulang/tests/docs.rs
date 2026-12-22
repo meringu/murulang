@@ -9,6 +9,18 @@ fn folder(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..").join(name)
 }
 
+/// The files that programs in the playground can import
+fn library(name: &str) -> Option<Vec<u8>> {
+    fs::read(folder("examples").join(name)).ok()
+}
+
+/// Runs a program that has a `main!`, and gives what it prints.
+fn printed(runner: &Runner, out: &murulang::Output) -> String {
+    let ran = runner.command(out, &[], b"", &std::env::temp_dir());
+    assert_eq!((ran.code, ran.err.as_str()), (0, ""));
+    ran.out
+}
+
 #[test]
 fn documented_programs_work() {
     let runner = Runner::new();
@@ -22,17 +34,18 @@ fn documented_programs_work() {
             let (code, after) = after.split_once("\n```").expect("a closed code block");
             rest = after;
             let place = format!("{}:\n{code}", path.display());
-            let result = murulang::compile(code, &|_| None);
+            let result = murulang::compile(code, &library);
             match info.trim() {
                 "part" => continue,
                 "error" => assert!(result.is_err(), "this should not compile: {place}"),
                 mark => {
                     let out = result.unwrap_or_else(|e| panic!("{place}\n{}", e[0].render("", code)));
                     assert!(out.warnings.is_empty(), "{place}\n{}", out.warnings[0].render("", code));
-                    if let Some(want) = mark.strip_prefix("= ") {
-                        let got = runner.call(&out.wasm, "main", &[]).unwrap().join(", ");
-                        let want = want.trim_matches(['(', ')']);
-                        let same = got == want || got.parse::<f64>().ok().is_some_and(|g| want.parse() == Ok(g));
+                    if let Some(want) = mark.strip_prefix("prints = ") {
+                        assert_eq!(printed(&runner, &out).trim_end().replace('\n', "\\n"), want, "{place}");
+                    } else if let Some(want) = mark.strip_prefix("= ") {
+                        let got = runner.main(&out);
+                        let same = got == want;
                         assert!(same, "main is {got}, not {want}: {place}");
                     }
                 }
@@ -55,12 +68,13 @@ fn examples_compile_small() {
         let source = fs::read_to_string(&path).unwrap();
         let name = path.file_stem().unwrap().to_str().unwrap();
         assert!(index.contains(&format!(" | {name} | ")), "{name} isn't in the index");
-        let out = common::compile(&source, true);
+        let out = murulang::compile(&source, &library)
+            .unwrap_or_else(|e| panic!("{}", e.iter().map(|d| d.render(name, &source)).collect::<String>()));
         assert!(out.warnings.is_empty(), "{name}: {}", out.warnings[0].render(name, &source));
         total += out.wasm.len();
     }
     // A change that makes programs larger should be noticed.
-    assert!(total < 30_000, "the examples now take {total} bytes");
+    assert!(total < 75_000, "the examples now take {total} bytes");
 }
 
 #[test]
@@ -77,7 +91,20 @@ fn numeric_examples_are_right() {
     ];
     for (name, want) in cases {
         let source = fs::read_to_string(folder("examples").join(format!("{name}.muru"))).unwrap();
-        let got = runner.call(&common::compile(&source, true).wasm, "main", &[]).unwrap().join(" ");
+        let out = murulang::compile(&source, &library).ok().unwrap();
+        let got = runner.call(&out.wasm, "main", &[]).unwrap().join(" ");
         assert_eq!(got, want, "{name}");
     }
+}
+
+#[test]
+fn text_examples_are_right() {
+    let runner = Runner::new();
+    let run = |name: &str| {
+        let source = fs::read_to_string(folder("examples").join(format!("{name}.muru"))).unwrap();
+        printed(&runner, &murulang::compile(&source, &library).ok().unwrap())
+    };
+    assert!(run("words").starts_with("a       ### 3\nyou     ### 3\nand     ## 2\n"));
+    let sums = run("calculator");
+    assert!(sums.contains("(2 + 3) * 4 = 20.00\n") && sums.contains("2 + = that isn't a sum\n"), "{sums}");
 }

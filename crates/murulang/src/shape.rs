@@ -3,14 +3,15 @@
 //! depends on each number, and change one without compiling again.
 
 use crate::ast::{Expr, ExprKind, Number, Pattern, PatternKind, Program};
-use crate::check::{Checked, TExpr, TKind};
+use crate::check::{self, Source, TCase, TExpr, TKind};
 use crate::diag::{Diag, Span};
-use crate::ir::{self, Body, Const, E, Func};
-use crate::tape::{Outside, Tape};
+use crate::load::{Files, Loader};
+use crate::tape::{MARK, Outside, Tape};
 use crate::types::Ty;
 use crate::wasm::ValTy;
-use crate::{check, load_imports, opt, parser, std_modules};
+use crate::{lower, parser};
 use std::collections::HashMap;
+use std::rc::Rc;
 
 /// A number in the source.
 #[derive(Debug, Clone, PartialEq)]
@@ -33,53 +34,53 @@ pub struct Ending {
     pub brackets: bool,
     /// How that expression writes the point.
     pub point: String,
-    /// What this file calls the library `solid`, if it imports it.
-    pub solid: Option<String>,
 }
 
 pub struct Shape {
     pub knobs: Vec<Knob>,
     /// None if `shape` has several equations.
     pub ending: Option<Ending>,
+    /// The files it imports, with the names it gives them.
+    pub imports: Vec<(String, String)>,
     /// The inputs are x, y, z and then the knobs.
     pub tape: Tape,
 }
 
-/// Finds what a model imports. The libraries that come with Murulang are found without it.
-pub trait Files {
-    fn module(&self, file: &str) -> Option<Vec<u8>>;
-    /// The program that the module is made from, for the names of its parameters.
-    fn source(&self, file: &str) -> Option<String>;
-}
-
-pub fn compile(source: &str, files: &dyn Files) -> Result<Shape, Vec<Diag>> {
+/// `files` finds the other files, as it does for `murulang::compile`. A mesh is a module from `tape::outside_module`.
+pub fn compile(source: &str, files: Files) -> Result<Shape, Vec<Diag>> {
     let program = parser::parse(source)?;
-    let (modules, types, errors) = load_imports(&program, &|f| files.module(f));
+    let mut loader = Loader::new(files);
+    let (imports, errors) = loader.imports(&program, "");
     if !errors.is_empty() {
         return Err(errors);
     }
-    let mut checked = check::check(&program, &types)?;
+    let labels = Labels::new(&program, &loader.sources).all();
+    let mut world = loader.world;
+    let (root, _) = check::check(&program, "", &mut world, &imports, false).0?;
     let place = program.equations.iter().find(|e| e.name == "shape").map(|e| e.span).unwrap_or_default();
-    let fail = |message: String| vec![Diag::error(place, message)];
-    let main = checked.fns.iter().position(|f| {
-        let params: Vec<_> = f.ty.params.iter().flatten().flat_map(ir::flatten).collect();
+    let main = world.fns.iter_mut().filter(|f| f.module == root).find(|f| {
+        let params: Vec<_> = f.ty.params.iter().flatten().flat_map(lower::flatten).collect();
         f.exported && f.name == "shape" && params == [ValTy::F64; 3] && f.ty.result == Ty::F64
     });
-    let Some(main) = main else {
+    if main.is_none() {
         return Err(vec![
             Diag::error(place, "a model needs the function `shape`")
                 .help("add `export shape : (f64, f64, f64) -> f64`, the distance from a point to the surface"),
         ]);
-    };
-    let labels = Labels::new(&program, files).all();
-    let knobs =
-        take_knobs(&program, &mut checked, &labels).ok_or_else(|| fail("can't find this file's numbers".into()))?;
-    let own = checked.fns.len();
-    let mut funcs = crate::lower(&checked, &modules, &types);
-    funcs[..own].iter_mut().for_each(|f| add_params(f, knobs.len(), own));
-    opt::optimise(&mut funcs);
-    let tape = Tape::new(&funcs, main).and_then(|t| t.check().map(|()| t)).map_err(fail)?;
-    Ok(Shape { knobs, ending: ending(&program), tape })
+    }
+    let mut taker = Taker { knobs: vec![], labels };
+    for f in world.fns.iter_mut().filter(|f| f.module == root) {
+        if let Source::Cases(cases) = &mut f.source {
+            cases.iter_mut().for_each(|c| taker.case(c, &f.name));
+        }
+    }
+    let knobs = taker.knobs;
+    let lowered = lower::lower(&world, root).map_err(|e| vec![e])?;
+    let main = lowered.funcs.iter().position(|f| f.export.as_deref() == Some("shape")).expect("it is exported");
+    let tape = Tape::new(&lowered, main, 3 + knobs.len()).and_then(|t| t.check().map(|()| t));
+    let tape = tape.map_err(|message| vec![Diag::error(place, message)])?;
+    let imports = program.imports.iter().map(|i| (i.file.clone(), i.name.clone())).collect();
+    Ok(Shape { knobs, ending: ending(&program), imports, tape })
 }
 
 fn ending(program: &Program) -> Option<Ending> {
@@ -101,7 +102,7 @@ fn ending(program: &Program) -> Option<Ending> {
     if let ExprKind::Block(bindings, end) = &f.body.kind {
         last = end;
         for (p, v) in bindings {
-            if let (Some(n), ExprKind::Tuple(parts)) = (name(p), &v.kind) {
+            if let (Some(n), ExprKind::Tuple(parts)) = (p.as_ref().and_then(name), &v.kind) {
                 let same =
                     |(e, p): (&Expr, &String)| matches!(&e.kind, ExprKind::Name { module: None, name } if name == p);
                 if parts.len() == params.len() && parts.iter().zip(&params).all(same) {
@@ -110,9 +111,8 @@ fn ending(program: &Program) -> Option<Ending> {
             }
         }
     }
-    let solid = program.imports.iter().find(|i| i.file == "solid.wasm").map(|i| i.name.clone());
     let brackets = matches!(last.kind, ExprKind::If(..) | ExprKind::Match(..) | ExprKind::Block(..));
-    Some(Ending { span: last.span, brackets, point, solid })
+    Some(Ending { span: last.span, brackets, point })
 }
 
 /// Names for the numbers in a program.
@@ -123,11 +123,8 @@ struct Labels<'a> {
 }
 
 impl<'a> Labels<'a> {
-    fn new(program: &'a Program, files: &dyn Files) -> Self {
-        let read = |file: &str| {
-            let source = files.source(file).or_else(|| std_modules::source(file).map(String::from))?;
-            parser::parse(&source).ok()
-        };
+    fn new(program: &'a Program, sources: &HashMap<String, String>) -> Self {
+        let read = |file: &str| parser::parse(sources.get(file)?).ok();
         let imports = program.imports.iter().filter_map(|i| Some((i.name.as_str(), read(&i.file)?))).collect();
         Labels { program, imports, found: HashMap::new() }
     }
@@ -156,7 +153,7 @@ impl<'a> Labels<'a> {
             ExprKind::Number(_) => {
                 self.found.insert(e.span.start, label.replace('_', " "));
             }
-            ExprKind::Bool(_) | ExprKind::Name { .. } => {}
+            ExprKind::Bool(_) | ExprKind::Text(_) | ExprKind::Name { .. } => {}
             ExprKind::Call { module, name, args, .. } => {
                 let program = match module {
                     Some(m) => self.imports.get(m.as_str()),
@@ -174,7 +171,11 @@ impl<'a> Labels<'a> {
             ExprKind::Negate(a) | ExprKind::Not(a) => self.name(a, label),
             ExprKind::Binary { left, right, .. } => [left, right].into_iter().for_each(|e| self.name(e, label)),
             ExprKind::If(a, b, c) => [a, b, c].into_iter().for_each(|e| self.name(e, label)),
-            ExprKind::Tuple(items) => items.iter().for_each(|e| self.name(e, label)),
+            ExprKind::Tuple(items) | ExprKind::List(items) | ExprKind::Case { args: items, .. } => {
+                items.iter().for_each(|e| self.name(e, label));
+            }
+            ExprKind::Index(a, b) => [a, b].into_iter().for_each(|e| self.name(e, label)),
+            ExprKind::Lambda(_, body) => self.name(body, label),
             ExprKind::Match(value, cases) => {
                 self.name(value, label);
                 for c in cases {
@@ -182,161 +183,62 @@ impl<'a> Labels<'a> {
                 }
             }
             ExprKind::Block(bindings, end) => {
-                bindings.iter().for_each(|(p, v)| self.matched(v, p, label));
+                for (p, v) in bindings {
+                    match p {
+                        Some(p) => self.matched(v, p, label),
+                        None => self.name(v, label),
+                    }
+                }
                 self.name(end, label);
             }
         }
     }
 }
 
-/// Marks a constant that stands for a knob: a NaN that no program can write.
-const MARK: u64 = 0x7ff8_6b6e_0000_0000;
-
-/// Replaces each `f64` literal by a mark. The checker keeps the order of literals but not their places, so the two
-/// trees are read side by side. None if they don't match.
-fn take_knobs(program: &Program, checked: &mut Checked, labels: &HashMap<usize, String>) -> Option<Vec<Knob>> {
-    let mut knobs = Vec::new();
-    for f in &mut checked.fns {
-        let mut written = Vec::new();
-        for e in program.equations.iter().filter(|e| e.name == f.name) {
-            e.guard.iter().chain([&e.body]).for_each(|e| literals(e, &mut written));
-        }
-        let mut written = written.into_iter();
-        for case in &mut f.cases {
-            for e in case.guard.iter_mut().chain([&mut case.body]) {
-                mark(e, &mut written, &f.name, &mut knobs)?;
-            }
-        }
-        if written.next().is_some() {
-            return None;
-        }
-    }
-    for k in &mut knobs {
-        // A label belongs to the digits, and the span may start at a minus sign.
-        let place = (k.span.start..k.span.end).find(|i| labels.contains_key(i));
-        k.label = place.map(|i| labels[&i].clone()).unwrap_or_default();
-    }
-    Some(knobs)
+/// Replaces each `f64` literal by a mark, and collects them as knobs.
+struct Taker {
+    knobs: Vec<Knob>,
+    labels: HashMap<usize, String>,
 }
 
-/// The numbers in an expression, with their places. A minus sign belongs to its number.
-fn literals(e: &Expr, out: &mut Vec<(Number, Span)>) {
-    match &e.kind {
-        ExprKind::Number(n) => out.push((*n, e.span)),
-        ExprKind::Negate(a) => {
-            literals(a, out);
-            if let (ExprKind::Number(_), Some(last)) = (&a.kind, out.last_mut()) {
-                last.1 = e.span;
-            }
-        }
-        ExprKind::Bool(_) | ExprKind::Name { .. } => {}
-        ExprKind::Call { args, .. } | ExprKind::Tuple(args) => args.iter().for_each(|a| literals(a, out)),
-        ExprKind::Not(a) => literals(a, out),
-        ExprKind::Binary { left, right, .. } => {
-            literals(left, out);
-            literals(right, out);
-        }
-        ExprKind::If(a, b, c) => [a, b, c].into_iter().for_each(|e| literals(e, out)),
-        ExprKind::Match(value, cases) => {
-            literals(value, out);
-            for c in cases {
-                c.guard.iter().chain([&c.body]).for_each(|e| literals(e, out));
-            }
-        }
-        ExprKind::Block(bindings, result) => {
-            bindings.iter().for_each(|(_, v)| literals(v, out));
-            literals(result, out);
-        }
+impl Taker {
+    fn case(&mut self, c: &mut TCase, function: &str) {
+        c.guard.iter_mut().chain([&mut c.body]).for_each(|e| self.expr(e, function));
     }
-}
 
-fn mark(
-    e: &mut TExpr,
-    written: &mut dyn Iterator<Item = (Number, Span)>,
-    function: &str,
-    knobs: &mut Vec<Knob>,
-) -> Option<()> {
-    let negative = matches!(&e.kind, TKind::Negate(a) if matches!(a.kind, TKind::Number(_)));
-    if let (true, TKind::Negate(a)) = (negative, &mut e.kind) {
-        e.kind = std::mem::replace(&mut a.kind, TKind::Bool(false));
-        let (kind, ty) = (e.kind.clone(), e.ty.clone());
-        if ty != Ty::F64 {
-            written.next()?;
-            e.kind = TKind::Negate(Box::new(TExpr { kind, ty }));
-            return Some(());
+    fn expr(&mut self, e: &mut TExpr, function: &str) {
+        // A minus sign belongs to its number.
+        if let TKind::Negate(a) = &e.kind
+            && let (TKind::Number(n), Ty::F64) = (&a.kind, &a.ty)
+        {
+            e.kind = self.knob(*n, -1.0, a.span.start, e.span, function);
+            return;
         }
-    }
-    match &mut e.kind {
-        TKind::Number(n) => {
-            let (same, span) = written.next()?;
-            if same != *n {
-                return None;
+        match &mut e.kind {
+            TKind::Number(n) if e.ty == Ty::F64 => {
+                e.kind = self.knob(*n, 1.0, e.span.start, e.span, function);
+                return;
             }
-            if e.ty == Ty::F64 {
-                let value = match n {
-                    Number::Int { value, .. } => *value as f64,
-                    Number::Float(v) => *v,
-                };
-                *n = Number::Float(f64::from_bits(MARK | knobs.len() as u64));
-                let value = if negative { -value } else { value };
-                knobs.push(Knob { span, value, function: function.to_string(), label: String::new() });
-            }
-        }
-        TKind::Bool(_) | TKind::Local(_) => {}
-        TKind::Call(_, args) | TKind::Builtin(_, args) | TKind::Tuple(args) => {
-            for a in args {
-                mark(a, written, function, knobs)?;
-            }
-        }
-        TKind::Negate(a) | TKind::Not(a) => mark(a, written, function, knobs)?,
-        TKind::Binary(_, a, b) => {
-            mark(a, written, function, knobs)?;
-            mark(b, written, function, knobs)?;
-        }
-        TKind::If(a, b, c) => {
-            for e in [a, b, c] {
-                mark(e, written, function, knobs)?;
-            }
-        }
-        TKind::Match(values, cases) => {
-            for v in values {
-                mark(v, written, function, knobs)?;
-            }
-            for c in cases {
-                for e in c.guard.iter_mut().chain([&mut c.body]) {
-                    mark(e, written, function, knobs)?;
-                }
-            }
-        }
-        TKind::Block(bindings, result) => {
-            for (_, v) in bindings {
-                mark(v, written, function, knobs)?;
-            }
-            mark(result, written, function, knobs)?;
-        }
-    }
-    Some(())
-}
-
-/// Gives a function every knob as an extra parameter, and passes them on to this file's other functions.
-fn add_params(f: &mut Func, knobs: usize, own: usize) {
-    let first = f.params;
-    f.locals.splice(first..first, vec![ValTy::F64; knobs]);
-    f.params += knobs;
-    let Body::Ir(e) = &mut f.body else { return };
-    fn walk(e: &mut E, first: usize, knobs: usize, own: usize) {
-        e.children_mut().into_iter().for_each(|c| walk(c, first, knobs, own));
-        match e {
-            E::Local(l) if *l >= first => *l += knobs,
-            E::Let(names, ..) => names.iter_mut().filter(|l| **l >= first).for_each(|l| *l += knobs),
-            E::Call(f, args) if *f < own => args.extend((0..knobs).map(|k| E::Local(first + k))),
-            E::Const(Const::F64(bits)) if *bits & !0xffff_ffff == MARK => {
-                *e = E::Local(first + (*bits & 0xffff_ffff) as usize);
-            }
+            TKind::Match(_, cases) => cases.iter_mut().for_each(|c| self.case(c, function)),
+            TKind::Lambda(l) => self.case(&mut Rc::make_mut(l).case, function),
             _ => {}
         }
+        e.each_child(&mut |child| self.expr(child, function));
     }
-    walk(e, first, knobs, own);
+
+    fn knob(&mut self, n: Number, sign: f64, digits: usize, span: Span, function: &str) -> TKind {
+        let value = sign
+            * match n {
+                Number::Int { value, .. } => value as f64,
+                Number::Float(v) => v,
+            };
+        let place = self.knobs.iter().position(|k| k.span == span).unwrap_or_else(|| {
+            let label = self.labels.get(&digits).cloned().unwrap_or_default();
+            self.knobs.push(Knob { span, value, function: function.to_string(), label });
+            self.knobs.len() - 1
+        });
+        TKind::Number(Number::Float(f64::from_bits(MARK | (3 + place as u64))))
+    }
 }
 
 impl Shape {

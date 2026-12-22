@@ -1,10 +1,12 @@
 # Every square of a grid holds one point, somewhere in it.
 # Each pixel is coloured by the point it is nearest to.
-import noise from "noise.wasm"
-import color from "color.wasm"
+import "canvas.muru"
+import "noise.muru"
+import "color.muru"
 
-export pixel : (f64, f64) -> (f64, f64, f64)
-pixel(x, y) =
+main! = canvas.picture!(voronoi)
+
+voronoi(x, y) =
   (nearest, second, id) = search(x * 7, y * 7, 0, (9, 9, 0))
   edge = min(1, (second - nearest) * 9)
   (r, g, b) = color.hsv(0.03 + id * 0.14, 0.75, 0.95)

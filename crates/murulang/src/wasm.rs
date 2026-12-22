@@ -100,6 +100,7 @@ pub mod op {
 
     pub const I32_EQZ: u16 = 0x45;
     pub const I64_EQZ: u16 = 0x50;
+    pub const LT_U: u16 = 0x49;
     pub const F32_NEG: u16 = 0x8c;
     pub const F64_NEG: u16 = 0x9a;
 
@@ -215,10 +216,80 @@ pub mod op {
     }
 }
 
+/// Instructions that use memory, or have to stay in order with those that do.
+pub mod mem {
+    use super::ValTy::{self, *};
+
+    pub const LOAD_BYTE: u16 = 0x2d;
+    pub const STORE_BYTE: u16 = 0x3a;
+    pub const SIZE: u16 = 0x3f;
+    pub const GROW: u16 = 0x40;
+    pub const COPY: u16 = 0xfc0a;
+    /// The one global: where unused memory starts.
+    pub const GLOBAL_GET: u16 = 0x23;
+    pub const GLOBAL_SET: u16 = 0x24;
+    pub const UNREACHABLE: u16 = 0x00;
+
+    pub fn load(ty: ValTy) -> u16 {
+        match ty {
+            I32 => 0x28,
+            I64 => 0x29,
+            F32 => 0x2a,
+            F64 => 0x2b,
+        }
+    }
+
+    pub fn store(ty: ValTy) -> u16 {
+        load(ty) + 14
+    }
+
+    pub fn result(code: u16) -> Option<ValTy> {
+        match code {
+            0x28 | LOAD_BYTE | SIZE | GROW | GLOBAL_GET => Some(I32),
+            0x29 => Some(I64),
+            0x2a => Some(F32),
+            0x2b => Some(F64),
+            _ => None,
+        }
+    }
+
+    /// Whether it needs the program to have memory.
+    pub fn uses_memory(code: u16) -> bool {
+        code != UNREACHABLE
+    }
+
+    pub fn has_offset(code: u16) -> bool {
+        (0x28..=0x3a).contains(&code)
+    }
+
+    pub fn name(code: u16) -> &'static str {
+        match code {
+            0x28 => "i32.load",
+            0x29 => "i64.load",
+            0x2a => "f32.load",
+            0x2b => "f64.load",
+            LOAD_BYTE => "i32.load8_u",
+            0x36 => "i32.store",
+            0x37 => "i64.store",
+            0x38 => "f32.store",
+            0x39 => "f64.store",
+            STORE_BYTE => "i32.store8",
+            SIZE => "memory.size",
+            GROW => "memory.grow",
+            COPY => "memory.copy",
+            GLOBAL_GET => "global.get 0",
+            GLOBAL_SET => "global.set 0",
+            _ => "unreachable",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Instr {
     Const(Const),
     Op(u16),
+    /// From `mem`, with its offset.
+    Mem(u16, u32),
     Get(u32),
     Set(u32),
     Tee(u32),
@@ -245,9 +316,31 @@ pub struct Code {
     pub export: Option<String>,
 }
 
+/// A function that the host provides.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Import {
+    pub module: String,
+    pub field: String,
+    pub name: String,
+    pub params: Vec<ValTy>,
+    pub results: Vec<ValTy>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Memory {
+    /// Where `data` goes.
+    pub start: i32,
+    pub data: Vec<u8>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Module {
+    /// Functions are numbered from here on; those of the module follow.
+    pub imports: Vec<Import>,
     pub funcs: Vec<Code>,
+    pub memory: Option<Memory>,
+    /// The functions that the host may call by their number.
+    pub table: Vec<usize>,
     /// The text of the `murulang` section: the type of each export.
     pub interface: String,
 }
@@ -296,6 +389,17 @@ fn val_tys(out: &mut Vec<u8>, tys: &[ValTy]) {
     out.extend(tys.iter().map(|t| t.byte()));
 }
 
+impl Memory {
+    /// The first address that nothing uses yet.
+    fn top(&self) -> usize {
+        (self.start as usize + self.data.len()).next_multiple_of(8)
+    }
+
+    fn pages(&self) -> u64 {
+        self.top().div_ceil(1 << 16) as u64
+    }
+}
+
 impl Module {
     pub fn encode(&self) -> Vec<u8> {
         let mut types: Vec<FuncTy> = Vec::new();
@@ -308,13 +412,23 @@ impl Module {
         let (mut funcs, mut exports, mut code) = (Vec::new(), Vec::new(), Vec::new());
         uint(&mut funcs, self.funcs.len() as u64);
         uint(&mut code, self.funcs.len() as u64);
-        uint(&mut exports, self.funcs.iter().filter(|f| f.export.is_some()).count() as u64);
+        let named = self.funcs.iter().filter(|f| f.export.is_some()).count();
+        let extra = self.memory.is_some() as usize + !self.table.is_empty() as usize;
+        uint(&mut exports, (named + extra) as u64);
+        let mut imports = Vec::new();
+        uint(&mut imports, self.imports.len() as u64);
+        for i in &self.imports {
+            text(&mut imports, &i.module);
+            text(&mut imports, &i.field);
+            imports.push(0);
+            uint(&mut imports, intern((i.params.clone(), i.results.clone())));
+        }
         for (i, f) in self.funcs.iter().enumerate() {
             uint(&mut funcs, intern((f.params.clone(), f.results.clone())));
             if let Some(name) = &f.export {
                 text(&mut exports, name);
                 exports.push(0);
-                uint(&mut exports, i as u64);
+                uint(&mut exports, (self.imports.len() + i) as u64);
             }
             let mut b = Vec::new();
             let runs: Vec<&[ValTy]> = f.locals.chunk_by(|a, b| a == b).collect();
@@ -339,9 +453,44 @@ impl Module {
         }
         let mut out = b"\0asm\x01\0\0\0".to_vec();
         section(&mut out, 1, &tys);
+        if !self.imports.is_empty() {
+            section(&mut out, 2, &imports);
+        }
         section(&mut out, 3, &funcs);
+        if !self.table.is_empty() {
+            let mut table = vec![1, 0x70, 0];
+            uint(&mut table, self.table.len() as u64);
+            section(&mut out, 4, &table);
+            text(&mut exports, "table");
+            exports.extend([1, 0]);
+        }
+        if let Some(m) = &self.memory {
+            let mut memory = vec![1, 0];
+            uint(&mut memory, m.pages());
+            section(&mut out, 5, &memory);
+            let mut global = vec![1, 0x7f, 1, 0x41];
+            sint(&mut global, m.top() as i64);
+            global.push(0x0b);
+            section(&mut out, 6, &global);
+            text(&mut exports, "memory");
+            exports.extend([2, 0]);
+        }
         section(&mut out, 7, &exports);
+        if !self.table.is_empty() {
+            let mut elements = vec![1, 0, 0x41, 0, 0x0b];
+            uint(&mut elements, self.table.len() as u64);
+            self.table.iter().for_each(|f| uint(&mut elements, *f as u64));
+            section(&mut out, 9, &elements);
+        }
         section(&mut out, 10, &code);
+        if let Some(m) = self.memory.as_ref().filter(|m| !m.data.is_empty()) {
+            let mut data = vec![1, 0, 0x41];
+            sint(&mut data, m.start as i64);
+            data.push(0x0b);
+            uint(&mut data, m.data.len() as u64);
+            data.extend_from_slice(&m.data);
+            section(&mut out, 11, &data);
+        }
         let mut custom = Vec::new();
         text(&mut custom, SECTION);
         custom.extend_from_slice(self.interface.as_bytes());
@@ -359,6 +508,7 @@ impl Module {
         let mut codes: Vec<&[u8]> = Vec::new();
         let mut exports = Vec::new();
         let mut found = false;
+        let mut uses_host = false;
         while r.at < r.bytes.len() {
             let id = r.byte()?;
             let len = r.uint()? as usize;
@@ -386,10 +536,12 @@ impl Module {
                 7 => {
                     for _ in 0..s.uint()? {
                         let name = s.text()?;
-                        if s.byte()? != 0 {
-                            return Err(FOREIGN.into());
+                        let kind = s.byte()?;
+                        let index = s.uint()? as usize;
+                        match kind {
+                            0 => exports.push((name, index)),
+                            _ => uses_host = true,
                         }
-                        exports.push((name, s.uint()? as usize));
                     }
                 }
                 10 => {
@@ -398,8 +550,12 @@ impl Module {
                         codes.push(s.take(len)?);
                     }
                 }
+                2 | 4 | 5 | 6 | 9 | 11 => uses_host = true,
                 _ => return Err(FOREIGN.into()),
             }
+        }
+        if found && uses_host {
+            return Err("it uses memory or its host, so import its source file instead".into());
         }
         if !found {
             return Err(FOREIGN.into());
@@ -450,7 +606,30 @@ impl Module {
             _ => format!(" ({word} {})", tys.iter().map(|t| t.name()).collect::<Vec<_>>().join(" ")),
         };
         let mut out = String::from("(module\n");
-        for (f, name) in self.funcs.iter().zip(&names) {
+        for (i, name) in self.imports.iter().zip(&names) {
+            let (params, results) = (list("param", &i.params), list("result", &i.results));
+            writeln!(out, "  (import \"{}\" \"{}\" (func ${name}{params}{results}))", i.module, i.field).unwrap();
+        }
+        if let Some(m) = &self.memory {
+            writeln!(out, "  (memory (export \"memory\") {})", m.pages()).unwrap();
+            writeln!(out, "  (global (mut i32) (i32.const {}))", m.top()).unwrap();
+            if !m.data.is_empty() {
+                let mut text = String::new();
+                for b in &m.data {
+                    match b {
+                        b'"' | b'\\' => text.push_str(&format!("\\{}", *b as char)),
+                        0x20..0x7f => text.push(*b as char),
+                        _ => text.push_str(&format!("\\{b:02x}")),
+                    }
+                }
+                writeln!(out, "  (data (i32.const {}) \"{text}\")", m.start).unwrap();
+            }
+        }
+        if !self.table.is_empty() {
+            let items: Vec<String> = self.table.iter().map(|f| format!("${}", names[*f])).collect();
+            writeln!(out, "  (table (export \"table\") funcref (elem {}))", items.join(" ")).unwrap();
+        }
+        for (f, name) in self.funcs.iter().zip(&names[self.imports.len()..]) {
             let export = f.export.as_ref().map_or(String::new(), |e| format!(" (export \"{e}\")"));
             let (params, results) = (list("param", &f.params), list("result", &f.results));
             writeln!(out, "  (func ${name}{export}{params}{results}").unwrap();
@@ -472,6 +651,8 @@ impl Module {
                         format!("f64.const {}", float(f64::from_bits(*v), f64::from_bits(*v).to_string()))
                     }
                     Instr::Op(o) => op::info(*o).name.to_string(),
+                    Instr::Mem(o, 0) => mem::name(*o).to_string(),
+                    Instr::Mem(o, offset) => format!("{} offset={offset}", mem::name(*o)),
                     Instr::Get(l) => format!("local.get {l}"),
                     Instr::Set(l) => format!("local.set {l}"),
                     Instr::Tee(l) => format!("local.tee {l}"),
@@ -499,11 +680,14 @@ impl Module {
     /// Every function's name, made unique.
     fn names(&self) -> Vec<String> {
         let mut seen: HashMap<&str, usize> = HashMap::new();
-        self.funcs
-            .iter()
+        let imports = self.imports.iter().map(|i| i.name.as_str());
+        imports
+            .chain(self.funcs.iter().map(|f| f.name.as_str()))
             .enumerate()
-            .map(|(i, f)| {
-                let name = if f.name.is_empty() { return format!("f{i}") } else { f.name.as_str() };
+            .map(|(i, name)| {
+                if name.is_empty() {
+                    return format!("f{i}");
+                }
                 let n = seen.entry(name).and_modify(|n| *n += 1).or_insert(0);
                 if *n == 0 { name.to_string() } else { format!("{name}.{n}") }
             })
@@ -543,6 +727,14 @@ fn encode_instr(out: &mut Vec<u8>, i: &Instr, intern: &mut dyn FnMut(FuncTy) -> 
         Instr::Call(f) => index(0x10, *f as u64),
         Instr::ReturnCall(f) => index(0x12, *f as u64),
         Instr::Br(n) => index(0x0c, *n as u64),
+        Instr::Mem(mem::COPY, _) => out.extend([0xfc, 0x0a, 0, 0]),
+        Instr::Mem(o @ (mem::SIZE | mem::GROW | mem::GLOBAL_GET | mem::GLOBAL_SET), _) => out.extend([*o as u8, 0]),
+        Instr::Mem(o, offset) if mem::has_offset(*o) => {
+            // Blocks start at multiples of 4.
+            out.extend([*o as u8, if matches!(*o, mem::LOAD_BYTE | mem::STORE_BYTE) { 0 } else { 2 }]);
+            uint(out, *offset as u64);
+        }
+        Instr::Mem(o, _) => out.push(*o as u8),
         Instr::Op(o) if *o >= 0xfc00 => index(0xfc, (*o & 0xff) as u64),
         Instr::Op(o) => out.push(*o as u8),
         Instr::Const(Const::I32(v)) => {

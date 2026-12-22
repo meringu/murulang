@@ -15,7 +15,7 @@ fn type_of(source: &str, name: &str) -> String {
 
 #[test]
 fn names_have_types() {
-    let source = "import math from \"math.wasm\"\nmain = half(math.sin(1.5))\nhalf(x) =\n  y = x / 2\n  min(y, x)";
+    let source = "import std/math\nmain = half(math.sin(1.5))\nhalf(x) =\n  y = x / 2\n  min(y, x)";
     assert_eq!(type_of(source, "half"), "f64 -> f64");
     assert_eq!(type_of(source, "y"), "f64");
     assert_eq!(type_of(source, "sin"), "f64 -> f64");
@@ -35,7 +35,7 @@ fn names_lead_to_their_definitions() {
 
 #[test]
 fn libraries_are_documented() {
-    let source = "import math from \"math.wasm\"\nmain = math.atan2(1, 2)";
+    let source = "import std/math\nmain = math.atan2(1, 2)";
     let a = look(source);
     let n = a.at(source.find("atan2").unwrap()).unwrap();
     assert!(a.doc(source, n).unwrap().contains("The angle of the point"));

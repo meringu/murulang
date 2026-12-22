@@ -2,7 +2,7 @@
   "name": "murulang",
   "displayName": "Murulang",
   "description": "Highlighting, errors, types, completion and rename for Murulang",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "publisher": "meringu",
   "repository": { "type": "git", "url": "https://github.com/meringu/murulang" },
   "engines": { "vscode": "^1.91.0" },

@@ -1,21 +1,16 @@
-use murulang::shape::{self, Files, Shape};
+use murulang::shape::{self, Shape};
 use murulang::tape::{LANES, Nothing, Outside, Range, Scratch, outside_module};
 
-/// Modules by name, and programs by the name of their module.
-#[derive(Default)]
-struct Given(Vec<(&'static str, Vec<u8>)>, Vec<(&'static str, &'static str)>);
-
-impl Files for Given {
-    fn module(&self, file: &str) -> Option<Vec<u8>> {
-        self.0.iter().find(|f| f.0 == file).map(|f| f.1.clone())
-    }
-    fn source(&self, file: &str) -> Option<String> {
-        self.1.iter().find(|f| f.0 == file).map(|f| f.1.to_string())
-    }
+/// Finds the solids, and the files given.
+fn compile(source: &str, files: &[(&str, &[u8])]) -> Result<Shape, Vec<murulang::diag::Diag>> {
+    shape::compile(source, &|f| {
+        let solid = ("solid.muru", include_bytes!("solid.muru").as_slice());
+        files.iter().chain([&solid]).find(|g| g.0 == f).map(|g| g.1.to_vec())
+    })
 }
 
-const PLATE: &str = r#"import solid from "solid.wasm"
-import math from "math.wasm"
+const PLATE: &str = r#"import "solid.muru"
+import std/math
 
 export shape : (f64, f64, f64) -> f64
 shape(x, y, z) =
@@ -29,7 +24,7 @@ radius = 7
 "#;
 
 fn shape(source: &str) -> Shape {
-    shape::compile(source, &Given::default()).unwrap_or_else(|e| panic!("{e:?}"))
+    compile(source, &[]).unwrap_or_else(|e| panic!("{e:?}"))
 }
 
 fn values(s: &Shape) -> Vec<f64> {
@@ -94,16 +89,15 @@ fn slopes_match_small_steps() {
 
 #[test]
 fn a_part_can_use_another_part() {
-    let post = r#"import solid from "solid.wasm"
+    let post = r#"import "solid.muru"
 export post : ((f64, f64, f64), f64) -> f64
 post(p, height) = solid.cut(solid.cylinder(p, 5, height), solid.cylinder(p, 2, height + 2))
 "#;
-    let wasm = murulang::compile(post, &|_| None).unwrap().wasm;
-    let source = r#"import post from "post.wasm"
+    let source = r#"import "post.muru"
 export shape : (f64, f64, f64) -> f64
 shape(x, y, z) = min(post.post((x - 10, y, z), 12), post.post((x + 10, y, z), 30))
 "#;
-    let s = shape::compile(source, &Given(vec![("post.wasm", wasm)], vec![("post.wasm", post)])).unwrap();
+    let s = compile(source, &[("post.muru", post.as_bytes())]).unwrap();
     assert_eq!(values(&s), [10.0, 12.0, 10.0, 30.0]);
     assert_eq!(s.distance([10.0, 3.5, 0.0], &values(&s), &Nothing), -1.5);
     assert_eq!(s.distance([10.0, 0.0, 0.0], &values(&s), &Nothing), 2.0);
@@ -112,10 +106,17 @@ shape(x, y, z) = min(post.post((x - 10, y, z), 12), post.post((x + 10, y, z), 30
 
 #[test]
 fn says_what_a_model_cannot_do() {
-    let error = |source: &str| shape::compile(source, &Given::default()).err().unwrap()[0].message.clone();
+    let error = |source: &str| compile(source, &[]).err().unwrap()[0].message.clone();
     assert_eq!(error("export main : i32\nmain = 1\n"), "a model needs the function `shape`");
     let recursive = "export shape : (f64, f64, f64) -> f64\nshape(x, y, z) = if x > 9 then shape(x - 9, y, z) else x\n";
-    assert_eq!(error(recursive), "a model can't use recursion yet, and `shape` does");
+    assert!(error(recursive).contains("`shape` calls itself too often"), "{}", error(recursive));
+    let long =
+        "import std/list\nexport shape : (f64, f64, f64) -> f64\nshape(x, _, _) = f64(len(list.range(0, i32(x))))\n";
+    assert!(
+        error(long).contains("length depends on the point") || error(long).contains("too often"),
+        "{}",
+        error(long)
+    );
 }
 
 #[test]
@@ -134,10 +135,10 @@ fn numbers_are_named_after_what_they_are_for() {
 fn says_where_the_shape_can_be_added_to() {
     let end = shape(PLATE).ending.unwrap();
     assert_eq!(&PLATE[end.span.start..end.span.end], "solid.cut(solid.blend(plate, post, 5), hole)");
-    assert_eq!((end.point.as_str(), end.solid.as_deref(), end.brackets), ("p", Some("solid"), false));
+    assert_eq!((end.point.as_str(), end.brackets), ("p", false));
     let short = "export shape : ((f64, f64, f64)) -> f64\nshape((a, b, c)) = if a > 0 then b else c\n";
     let end = shape(short).ending.unwrap();
-    assert_eq!((end.point.as_str(), end.solid, end.brackets), ("(a, b, c)", None, true));
+    assert_eq!((end.point.as_str(), end.brackets), ("(a, b, c)", true));
 }
 
 /// Models that use every function of `solid`, one at a time.
@@ -167,7 +168,7 @@ const SOLIDS: &[&str] = &[
 ];
 
 fn solid(body: &str) -> Shape {
-    shape(&format!("import solid from \"solid.wasm\"\nexport shape : ((f64, f64, f64)) -> f64\nshape(p) = {body}\n"))
+    shape(&format!("import \"solid.muru\"\nexport shape : ((f64, f64, f64)) -> f64\nshape(p) = {body}\n"))
 }
 
 /// The same scattered points every time, up to 12 from the middle.
@@ -236,7 +237,7 @@ fn a_region_covers_its_points() {
     for body in SOLIDS.iter().copied().chain(["solid.sphere(p, 5 + math.sin(1))"]) {
         let s = if body.contains("math") {
             shape(&format!(
-                "import math from \"math.wasm\"\nimport solid from \"solid.wasm\"\n\
+                "import std/math\nimport \"solid.muru\"\n\
                  export shape : ((f64, f64, f64)) -> f64\nshape(p) = {body}\n"
             ))
         } else {
@@ -275,17 +276,92 @@ impl Outside for Balls {
 #[test]
 fn a_model_can_use_distances_from_outside() {
     // One is used directly, and the other in a part that this model imports.
-    let part = "import ball from \"ball.stl\"\nexport moved : ((f64, f64, f64), f64) -> f64\n\
+    let part = "import \"ball.stl\"\nexport moved : ((f64, f64, f64), f64) -> f64\n\
                 moved((x, y, z), up) = ball.shape((x, y, z - up))\n";
-    let ball = outside_module(1);
-    let wasm = murulang::compile(part, &|_| Some(ball.clone())).unwrap().wasm;
-    let source = "import small from \"small.stl\"\nimport part from \"part.wasm\"\n\
+    let source = "import \"small.stl\"\nimport \"part.muru\"\n\
                   export shape : ((f64, f64, f64)) -> f64\nshape(p) = min(small.shape(p), part.moved(p, 20))\n";
-    let files = Given(vec![("small.stl", outside_module(0)), ("part.wasm", wasm)], vec![]);
-    let s = shape::compile(source, &files).unwrap();
+    let (small, ball) = (outside_module(0), outside_module(1));
+    let s = compile(source, &[("small.stl", &small), ("ball.stl", &ball), ("part.muru", part.as_bytes())]).unwrap();
     assert_eq!(s.tape.outsides(), [0, 1]);
     assert_eq!(s.distance([3.0, 0.0, 0.0], &[20.0], &Balls), 1.0);
     let (d, slopes) = s.slopes([0.0, 0.0, 14.0], &[20.0], &Balls);
     assert_eq!((d, slopes[2], slopes[3]), (1.0, -1.0, 1.0));
     assert!(s.tape.glsl().unwrap().contains("outside(1, "));
+}
+
+/// A model whose body can use `p`, `x`, `y` and `z`, after some other functions.
+fn model(body: &str, more: &str) -> Shape {
+    shape(&format!(
+        "import \"solid.muru\"\nimport std/list\nimport std/math\nexport shape : (f64, f64, f64) -> f64\n\
+         shape(x, y, z) =\n  p = (x, y, z)\n  {body}\n\n{more}"
+    ))
+}
+
+#[test]
+fn recursion_with_a_count_is_unrolled() {
+    // Eight balls on a circle, each turned a bit further
+    let s = model(
+        "balls(p, 8)",
+        "balls : ((f64, f64, f64), i32) -> f64\nballs(_, 0) = 1e9\n\
+         balls(p, n) = min(solid.sphere(solid.move(solid.turn_z(p, 45 * f64(n)), (20, 0, 0)), 3), balls(p, n - 1))\n",
+    );
+    let k = values(&s);
+    for n in 0..8 {
+        let a = (n as f64 * 45.0).to_radians();
+        let d = s.distance([20.0 * a.cos(), 20.0 * a.sin(), 0.0], &k, &Nothing);
+        assert!((d + 3.0).abs() < 1e-9, "{n}: {d}");
+    }
+    // One number, used by all of them
+    assert_eq!(k.iter().filter(|k| **k == 20.0).count(), 1);
+    let radius = k.iter().position(|k| *k == 20.0).unwrap();
+    assert!((s.slopes([24.0, 0.0, 0.0], &k, &Nothing).1[3 + radius] + 1.0).abs() < 1e-9);
+}
+
+#[test]
+fn lists_and_functions_as_arguments_are_unrolled() {
+    let s = model(
+        "holes = [(10, 5), (-10, 5), (0, -8)]\n  \
+         list.fold(holes, solid.box(p, (40, 30, 5)), (d, (a, b)) => solid.cut(d, solid.cylinder(solid.move(p, (a, b, 0)), 2, 20)))",
+        "",
+    );
+    let k = values(&s);
+    assert_eq!(s.distance([10.0, 5.0, 0.0], &k, &Nothing), 2.0);
+    assert_eq!(s.distance([0.0, -8.0, 0.0], &k, &Nothing), 2.0);
+    assert_eq!(s.distance([0.0, 0.0, 0.0], &k, &Nothing), -2.5);
+    // A number in the list moves its hole.
+    let place = k.iter().position(|k| *k == -8.0).unwrap();
+    let mut moved = k.clone();
+    moved[place] = -10.0;
+    assert_eq!(s.distance([0.0, -10.0, 0.0], &moved, &Nothing), 2.0);
+
+    let s = model("list.fold(list.map(list.range(0, 5), n => abs(x - 10 * f64(n)) - 1), 1e9, (a, b) => min(a, b))", "");
+    let k = values(&s);
+    for n in 0..5 {
+        assert_eq!(s.distance([10.0 * n as f64, 0.0, 0.0], &k, &Nothing), -1.0);
+    }
+    assert_eq!(s.distance([25.0, 0.0, 0.0], &k, &Nothing), 4.0);
+}
+
+#[test]
+fn a_type_with_cases_can_depend_on_the_point() {
+    let s = model(
+        "match side(x)\n    Some(d) -> d - 2\n    None -> 7",
+        "side : f64 -> Option(f64)\nside(x) = if x > 0 then Some(x) else None\n",
+    );
+    let k = values(&s);
+    assert_eq!(s.distance([5.0, 0.0, 0.0], &k, &Nothing), 3.0);
+    assert_eq!(s.distance([-5.0, 0.0, 0.0], &k, &Nothing), 7.0);
+}
+
+#[test]
+fn lists_of_constants_are_unrolled() {
+    for (body, want) in [
+        ("list.fold([(1, 5), (2, 6), (3, 8)], 0, (d, (a, b)) => d * 100 + a * 10 + b)", 152638.0),
+        ("list.fold([1, 2, 3], 0, (d, a) => d * 10 + a)", 123.0),
+        ("list.fold([1, 2, 3], x, (d, a) => min(d, a))", 1.0),
+        ("list.fold([(3, 5), (2, 6), (1, 8)], 20, (d, (a, b)) => max(-(abs(x - a)), min(d, b)))", 5.0),
+    ] {
+        let s = model(body, "");
+        assert_eq!(s.distance([100.0, 0.0, 0.0], &values(&s), &Nothing), want, "{body}");
+    }
 }

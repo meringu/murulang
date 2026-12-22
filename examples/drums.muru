@@ -1,9 +1,11 @@
 # A pattern is a number: each of its 16 bits is one step of the bar.
-import math from "math.wasm"
-import noise from "noise.wasm"
+import std/browser
+import std/math
+import "noise.muru"
 
-export sound : f64 -> f64
-sound(t) =
+main! = browser.play!(drums)
+
+drums(t) =
   step = i32(t * 8) & 15
   age = math.fract(t * 8) / 8
   kicks = play(0b1001_0010_0001_0001, step) * kick(age)

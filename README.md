@@ -1,24 +1,30 @@
 # Murulang
 
-A small, purely functional language that compiles to tiny WebAssembly modules.
+A small functional language that compiles to WebAssembly. Use it for commands, functions for a web page, pictures and
+games. Try it at [murulang.henare.dev](https://murulang.henare.dev).
 
 ```muru
-import color from "color.wasm"
+import std/bytes
+import std/io
+import std/list
 
-# The colour of every point of a picture
-export pixel : (f64, f64) -> (f64, f64, f64)
-pixel(x, y) = escape(x * 3 - 2.2, y * 3 - 1.5, 0, 0, 0)
+type Shape = Circle(f64) | Box(f64, f64)
 
-escape(_, _, _, _, 100) = (0, 0, 0)
-escape(_, _, zx, zy, n) if zx * zx + zy * zy > 4 = color.hsv(f64(n) / 40, 0.7, 1)
-escape(cx, cy, zx, zy, n) = escape(cx, cy, zx * zx - zy * zy + cx, 2 * zx * zy + cy, n + 1)
+main! = list.each!([Circle(1), Box(2, 3.5)], show!)
+
+show!(shape) = io.print!(bytes.from_float(area(shape), 2) ++ "\n")
+
+area(Circle(radius)) = 3.14159 * radius * radius
+area(Box(width, height)) = width * height
 ```
 
 - Functions are equations with patterns and guards, and the compiler checks that they cover every case.
-- Types are worked out for you. Exports state theirs.
-- Recursion that can be a loop becomes one, and tuples are never allocated.
-- A compiled module has no imports and no runtime. Most examples are between 100 and 2,000 bytes.
-- Compiled `.wasm` files carry their types, so one program can import another with type checking.
+- The compiler works out the types. Only exported functions need theirs written down.
+- Functions that print, read files or have another effect have a name that ends in `!`. All others are pure.
+- Text, lists and trees never change. Their memory is freed after their last use, without a garbage collector.
+- A function that calls itself as its last step compiles to a loop, so it can't overflow the stack.
+- Most examples are between 200 and 3,000 bytes. A copy of the `cat` command is 5 kB.
+- `muru lsp` gives editors errors, types and completion.
 
 ## Documentation
 
@@ -31,8 +37,8 @@ Start with the [tour](docs/learn.md), then see the [reference](docs/reference.md
 
 ```sh
 cargo install --path crates/muru
-muru run examples/fibonacci.muru
-muru build examples/mandelbrot.muru -o mandelbrot.wasm
+muru run examples/words.muru
+muru build examples/words.muru -o words.wasm
 ```
 
 ## The website

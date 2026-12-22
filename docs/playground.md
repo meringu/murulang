@@ -1,127 +1,202 @@
 # Playground guide
 
-The playground compiles your program as you type, in your browser. It looks at the names and types of the functions you
-export, and decides what to show.
+The playground compiles and runs your program as you type. The compiler runs in your browser, and your program isn't
+sent to a server.
 
-| You export | You get |
+| Your program has | You get |
 |---|---|
-| `pixel` | a picture, or an animation |
-| `sound` | a button that plays it |
-| `start`, `step` and `draw` | a game |
 | `main` | its value |
-| any other function | a form to call it with your own arguments |
+| `main!` | what it does: text it prints, a picture, a sound, a game |
+| other exported functions | a form to call each with your own arguments |
 
-A program can have more than one of these.
+`main!` can use all of the [libraries](/libraries.html). `std/browser` has the functions for drawing, keys, the pointer and
+sound, and works the same on [your own page](/javascript.html#drawing-games-and-sound).
+
+The examples here also import five files that aren't a part of Murulang. They are ordinary programs in Murulang. Open them
+in the example menu under "To import" to read them, and copy them to use them elsewhere.
+
+| File | For |
+|---|---|
+| `canvas.muru` | pictures, animations and shapes |
+| `game.muru` | games |
+| `color.muru`, `noise.muru`, `vec.muru` | working out colours, random numbers, and points in space |
 
 ## Pictures
 
-`pixel` gives the colour of a point. `x` runs from 0 at the left to 1 at the right, and `y` from 0 at the top to 1 at the
-bottom.
+`canvas.picture!` takes a function that gives the colour of a point. `x` runs from 0 at the left to 1 at the right, and
+`y` from 0 at the top to 1 at the bottom. The colour is red, green and blue from 0 to 1.
 
 ```muru live
-export pixel : (f64, f64) -> (f64, f64, f64)
-pixel(x, y) =
+import "canvas.muru"
+
+main! = canvas.picture!(board)
+
+board(x, y) =
   if (i32(x * 8) + i32(y * 8)) % 2 == 0 then (0.95, 0.9, 0.8)
   else (0.45, 0.3, 0.2)
 ```
 
-The colour is red, green and blue from 0 to 1. It can also be a single `i32` written as `0xRRGGBB`, the way colours are
-written in CSS:
-
-```muru live
-export pixel : (f64, f64) -> i32
-pixel(x, y) = if x + y < 1 then 0x0b5f54 else 0xffd166
-```
-
 ## Animation
 
-With three parameters, the third is the time in seconds since the program started.
+The function for `canvas.animate!` gets the time in seconds since the program started as a third argument.
 
 ```muru live
-import math from "math.wasm"
+import "canvas.muru"
+import std/math
 
-export pixel : (f64, f64, f64) -> (f64, f64, f64)
-pixel(x, y, time) =
+main! = canvas.animate!(sea)
+
+sea(x, y, time) =
   height = 0.5 + math.sin(x * 8 + time * 2) * 0.15
   if y < height then (0.75, 0.88, 0.95) else (0.1, 0.35, 0.55)
 ```
 
-With five, the last two are the position of the pointer, from 0 to 1 like `x` and `y`. It starts in the middle.
+The one for `canvas.follow!` also gets the position of the pointer, from 0 to 1 like `x` and `y`. It starts in the
+middle.
 
 ```muru live
-import math from "math.wasm"
+import "canvas.muru"
+import std/math
 
-export pixel : (f64, f64, f64, f64, f64) -> (f64, f64, f64)
-pixel(x, y, _, mx, my) =
-  light = 0.15 / (0.1 + math.hypot(x - mx, y - my))
+main! = canvas.follow!(lamp)
+
+lamp(x, y, _, px, py) =
+  light = 0.15 / (0.1 + math.hypot(x - px, y - py))
   (light, light * 0.8, light * 0.5)
 ```
 
 An animation that your computer can't draw smoothly at 512 × 512 points is drawn with fewer. If your system is set to
 reduce motion, animations wait for you to press Play.
 
-## Sound
+## Shapes and text
 
-`sound` gives the position of the loudspeaker, from -1 to 1, at a time in seconds. The playground calls it about 48,000
-times for every second of sound. A sine wave is a pure tone; this one is the A that orchestras tune to:
+Some things are easier to draw one after the other. These functions do that, with the same positions from 0 to 1.
 
-```muru
-import math from "math.wasm"
+| Function | Draws |
+|---|---|
+| `canvas.clear!(colour)` | the whole picture in one colour |
+| `canvas.box!(left, top, width, height, colour)` | a rectangle |
+| `canvas.disc!(x, y, radius, colour)` | a circle |
+| `canvas.stroke!((x1, y1), (x2, y2), width, colour)` | a line |
+| `canvas.write!(x, y, size, text, colour)` | text, with its middle at the point |
 
-export sound : f64 -> f64
-sound(t) = math.sin(t * 440 * math.tau) * 0.3
+```muru live
+import "canvas.muru"
+import std/list
+
+main! =
+  canvas.clear!((0.95, 0.93, 0.88))
+  list.each!(list.range(0, 6), ring!)
+  canvas.write!(0.5, 0.92, 0.07, "Six discs", (0.2, 0.2, 0.25))
+
+ring!(n) =
+  light = f64(n) / 6
+  canvas.disc!(0.5, 0.45, 0.36 - light * 0.36, (0.2 + light * 0.75, 0.45, 0.5 - light * 0.3))
 ```
 
-Edits are heard while it plays, without starting again.
+`canvas.film!` calls a function for every frame, with the time in seconds. That function draws whatever it likes.
+
+```muru live
+import "canvas.muru"
+import std/math
+
+main! = canvas.film!(draw!)
+
+draw!(time) =
+  canvas.clear!((0.1, 0.12, 0.2))
+  height = abs(math.sin(time * 3))
+  canvas.box!(0.35, 0.88, 0.3, 0.02, (0.25, 0.3, 0.45))
+  canvas.disc!(0.5, 0.8 - height * 0.6, 0.08, (1, 0.6, 0.3))
+```
+
+## Sound
+
+`browser.play!` takes a function that gives the position of the loudspeaker, from -1 to 1, at a time in seconds. The
+playground calls it about 48,000 times for every second of sound. A sine wave is a pure tone; this one is the A that
+orchestras tune to:
+
+```muru
+import std/browser
+import std/math
+
+main! = browser.play!(t => math.sin(t * 440 * math.tau) * 0.3)
+```
+
+Press Play sound to hear it. Edits are heard while it plays, without starting again.
+
+## Without the files
+
+This draws and listens with `std/browser` alone. `browser.run!` takes a first state, and a function that gives the next
+state for each event: a frame, a key or the pointer. Move the pointer over the picture:
+
+```muru live
+import std/browser
+import std/math
+
+main! = browser.run!((0, 0), next!)
+
+next! : ((f64, f64), browser.Event) -> (f64, f64)
+next!(_, browser.PointerMove(x, y)) = (x, y)
+next!((x, y), browser.Frame(_)) =
+  browser.color!((0.1, 0.15, 0.2))
+  browser.fill_rect!(0, 0, browser.width!, browser.height!)
+  browser.color!((1, 0.8, 0.2))
+  browser.begin_path!
+  browser.arc!(x, y, browser.width! / 12, 0, math.tau)
+  browser.fill!
+  (x, y)
+next!(place, _) = place
+```
 
 ## Games
 
-A game has a **state**: a value that holds everything about one moment. It can be any type, and three functions use it.
+A game has a **state**: a value that holds everything about one moment. It can have any type. `game.play!` takes the
+first state and two functions:
 
-| Function | Type | |
-|---|---|---|
-| `start` | `State` | the first state |
-| `step` | `(State, i32) -> State` | the next state, 60 times a second |
-| `draw` | `(State, f64, f64) -> (f64, f64, f64)` | the colour of a point |
+- one that gives the next state from the last one and the keys that are down, 60 times a second
+- one that draws a state
 
-The second argument of `step` holds the keys that are down. Each key is one bit, so test it with `&`:
-
-| Key | Bit |
-|---|---|
-| left, or A | 1 |
-| right, or D | 2 |
-| up, or W | 4 |
-| down, or S | 8 |
-| space, or touching the picture | 16 |
-
-This is a complete one. Click the picture and move the square with the arrow keys:
+This is a complete game. Click the picture and move the square with the arrow keys:
 
 ```muru
-type State = (f64, f64)
+import "canvas.muru"
+import "game.muru"
 
-export start : State
-start = (0.5, 0.5)
+main! = game.play!((0.5, 0.5), step, draw!)
 
-export step : (State, i32) -> State
 step((x, y), keys) =
-  (x + held(keys, 2) - held(keys, 1), y + held(keys, 8) - held(keys, 4))
+  up = if game.held(keys, game.up) then 0.01 else 0
+  down = if game.held(keys, game.down) then 0.01 else 0
+  (x + game.across(keys) * 0.01, y + down - up)
 
-held(keys, bit) = if keys & bit != 0 then 0.01 else 0
-
-export draw : (State, f64, f64) -> (f64, f64, f64)
-draw((sx, sy), x, y) =
-  if abs(x - sx) < 0.05 and abs(y - sy) < 0.05 then (1, 0.8, 0.2)
-  else (0.1, 0.15, 0.2)
+draw!((x, y)) =
+  canvas.clear!((0.1, 0.15, 0.2))
+  canvas.box!(x - 0.05, y - 0.05, 0.1, 0.1, (1, 0.8, 0.2))
 ```
 
-If you edit a game while it runs, it carries on from the same state, unless you change the state's type. Start again goes
-back to `start`.
+The keys are `game.left`, `game.right`, `game.up`, `game.down` and `game.space`. A, D, W and S work like the arrows, and
+touching the picture is the same as space. [Snake](/#snake) keeps its state in lists, and
+[Breakout](/#breakout) its bricks.
 
-There are no arrays yet, so a board has to fit in numbers. The [Game of Life](/#life) keeps 256 cells in four `i64`.
+## Text
+
+What a program prints appears above its other results. Errors that it prints with `io.warn!` are red.
+
+```muru prints = 1, 2, 3, liftoff!
+import std/bytes
+import std/io
+import std/list
+
+main! =
+  list.each!([1, 2, 3], n => io.print!(bytes.from_int(n) ++ ", "))
+  io.print!("liftoff!\n")
+```
+
+There are no files and nothing to read here. For those, use the [`muru` command](/javascript.html#the-muru-command).
 
 ## Calling functions
 
-Other exported functions get a form. `i64` values keep all of their digits.
+Exported functions that take numbers and bools get a form. `i64` values keep all of their digits.
 
 ```muru
 export power : (i64, i32) -> i64
@@ -132,10 +207,12 @@ power(x, n) = x * power(x, n - 1)
 
 ## Limits
 
-- A program that runs for more than 5 seconds without giving an answer is stopped.
-- Imports are the [libraries](/libraries.html) that come with Murulang. Your own modules work with the
-  [command line](/javascript.html#the-muru-command).
-- Your program is kept in this browser. Copy link puts all of it in the address, so nothing is stored on a server.
+- A program that runs for more than 5 seconds without finishing or drawing a frame is stopped.
+- A program can import the libraries and the examples, but not a file from your computer.
+- Your program is saved in this browser, on this computer. Copy link makes an address with the whole program after the `#`.
+  Browsers don't send that part to a server, and anyone who opens the link gets the program.
+- A module that you download runs on any page with `browser.js`.
+  [Using it from JavaScript](/javascript.html#drawing-games-and-sound) shows how.
 
 ## Keys in the editor
 

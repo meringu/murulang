@@ -1,35 +1,65 @@
-# Bird height, bird speed, distance flown
-type Game = (f64, f64, f64)
+import "canvas.muru"
+import "game.muru"
+import "noise.muru"
+import std/bytes
 
-import noise from "noise.wasm"
+# Playing: the bird's height, its speed, and how far it has flown.
+# After a crash: its height, how far it got, and how many steps ago that was.
+type Game = Playing(f64, f64, f64) | Crashed(f64, f64, i32)
 
-export start : Game
-start = (0.4, 0, 0)
+main! = game.play!(start, step, draw!)
 
-export step : (Game, i32) -> Game
-step((y, speed, far), keys) =
-  flap = keys & 20 != 0
-  new_speed = if flap then -0.009 else min(0.02, speed + 0.0005)
-  if crashed(y, far) then start else (y + new_speed, new_speed, far + 0.006)
+start : Game
+start = Playing(0.4, 0, 0)
 
-crashed(y, far) = y > 0.95 or y < 0 or pipe(far + 0.27, y - 0.02) or pipe(far + 0.27, y + 0.02)
+step : (Game, i32) -> Game
+step(Crashed(_, _, ago), keys) if ago > 40 and flaps(keys) = start
+step(Crashed(y, far, ago), _) = Crashed(min(0.93, y + 0.015), far, ago + 1)
+step(Playing(y, speed, far), keys) =
+  new_speed = if flaps(keys) then -0.009 else min(0.02, speed + 0.0005)
+  if y > 0.93 or y < 0 or hits(far, y) then Crashed(y, far, 0)
+  else Playing(y + new_speed, new_speed, far + 0.006)
+
+flaps(keys) = keys & (game.space | game.up) != 0
 
 # Pipes stand 0.6 apart, each with a gap at its own height. The first is missing.
-pipe(x, y) =
-  number = i32(x / 0.6)
-  along = x - f64(number) * 0.6
-  opening = 0.25 + noise.random(number, 3) * 0.4
-  number > 0 and along < 0.12 and abs(y - opening) > 0.15
+opening(number) = 0.25 + noise.random(number, 3) * 0.4
 
-export draw : (Game, f64, f64) -> (f64, f64, f64)
-draw((bird, speed, far), x, y) =
-  dx = x - 0.27
-  dy = y - bird
-  if dx * dx + dy * dy < 0.0009 then body(dx, dy)
-  else if y > 0.95 then (0.75, 0.65, 0.4)
-  else if pipe(x + far, y) then (0.3, 0.65, 0.35)
-  else (0.5 + y * 0.3, 0.75 + y * 0.1, 0.9)
+hits(far, y) =
+  number = i32((far + 0.27) / 0.6)
+  along = far + 0.27 - f64(number) * 0.6
+  number > 0 and along < 0.14 and abs(y - opening(number)) > 0.125
 
-body(dx, dy) if dx > 0.008 and dx < 0.018 and dy < -0.004 and dy > -0.014 = (0.1, 0.1, 0.1)
-body(dx, dy) if dx > 0.02 and dy > -0.004 = (0.95, 0.5, 0.2)
-body(_, _) = (0.98, 0.85, 0.3)
+passed(far) = max(0, i32((far + 0.13) / 0.6))
+
+draw!(Playing(y, speed, far)) =
+  scene!(far)
+  bird!(y, speed)
+  canvas.write!(0.5, 0.1, 0.1, bytes.from_int(i64(passed(far))), (1, 1, 1))
+draw!(Crashed(y, far, ago)) =
+  scene!(far)
+  bird!(y, 0.02)
+  canvas.write!(0.5, 0.4, 0.12, bytes.from_int(i64(passed(far))), (1, 1, 1))
+  if ago > 40 then canvas.write!(0.5, 0.52, 0.05, "Space to fly again", (1, 1, 1)) else ()
+
+scene!(far) =
+  canvas.clear!((0.55, 0.78, 0.92))
+  first = i32(far / 0.6)
+  pipe!(first, far)
+  pipe!(first + 1, far)
+  pipe!(first + 2, far)
+  canvas.box!(0, 0.95, 1, 0.05, (0.75, 0.65, 0.4))
+
+pipe!(0, _) = ()
+pipe!(number, far) =
+  left = f64(number) * 0.6 - far
+  gap = opening(number)
+  canvas.box!(left, 0, 0.12, gap - 0.15, (0.3, 0.65, 0.35))
+  canvas.box!(left, gap + 0.15, 0.12, 1, (0.3, 0.65, 0.35))
+
+bird!(y, speed) =
+  canvas.disc!(0.27, y, 0.03, (0.98, 0.85, 0.3))
+  canvas.disc!(0.3, y + 0.004, 0.012, (0.95, 0.5, 0.2))
+  canvas.disc!(0.282, y - 0.01, 0.006, (0.1, 0.1, 0.1))
+  # The wing goes up while the bird falls.
+  canvas.disc!(0.252, y - speed * 1.2, 0.013, (0.9, 0.7, 0.2))

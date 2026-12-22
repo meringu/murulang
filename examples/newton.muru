@@ -1,9 +1,11 @@
 # Newton's method finds a root of z^3 = 1 by making a guess better and better.
 # The colour says which of the three roots a starting guess ends up at,
 # and the brightness says how long it took.
+import "canvas.muru"
 
-export pixel : (f64, f64) -> (f64, f64, f64)
-pixel(x, y) = improve(x * 3 - 1.5, y * 3 - 1.5, 0)
+main! = canvas.picture!(newton)
+
+newton(x, y) = improve(x * 3 - 1.5, y * 3 - 1.5, 0)
 
 improve(_, _, 40) = (0, 0, 0)
 improve(x, y, n) if near(x - 1, y) = tint(n, (0.95, 0.45, 0.25))

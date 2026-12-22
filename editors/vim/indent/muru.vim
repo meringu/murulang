@@ -17,6 +17,6 @@ function MuruIndent(lnum)
     return 0
   endif
   let text = substitute(getline(previous), '\s*#.*$', '', '')
-  let opens = text =~# '\%(=\|->\|\<then\|\<else\)\s*$' || text =~# '\<match\>[^>]*$'
+  let opens = text =~# '\%(=\|=>\|->\|\<then\|\<else\)\s*$' || text =~# '\<match\>[^>]*$'
   return indent(previous) + (opens ? shiftwidth() : 0)
 endfunction

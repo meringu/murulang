@@ -4,6 +4,7 @@
 export random : (i32, i32) -> f64
 random(x, y) = f64(hash(x, y) >>> 1) / 2147483648
 
+# A number whose bits look random, for each pair of whole numbers.
 export hash : (i32, i32) -> i32
 hash(x, y) =
   a = (x * 0x27d4eb2d) ^ (y * 0x165667b1)

@@ -1,19 +1,20 @@
+import { Lane, Player } from './browser.js';
+import { examples } from './compiler.js';
 import { Editor } from './editor.js';
 import { decode, encode } from './link.js';
-import { Pool, Screen, Speaker, cores, prepare } from './runner.js';
+import { flatten, prepare, shown } from './runner.js';
 
 const $ = (id) => document.getElementById(id);
-const examples = fetch('/examples.json').then((r) => r.json());
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
 
 const editor = new Editor($('editor'));
-const pictures = new Pool(cores());
-const values = new Pool(1);
-const sounds = new Pool(1);
-const screen = new Screen($('picture'), pictures);
-const speaker = new Speaker(sounds);
+const player = new Player($('picture'));
+/** Calls single functions */
+const calls = new Lane('/worker.js');
 
 let program;
+/** What it does, as `player.start` says */
+let info = {};
 let turn = 0;
 
 function element(tag, text = '', attributes = {}) {
@@ -25,19 +26,6 @@ function element(tag, text = '', attributes = {}) {
 
 // Results
 
-const number = (v, type) => {
-  if (type === 'bool') return v ? 'true' : 'false';
-  // JavaScript drops the sign of -0.
-  return Object.is(v, -0) ? '-0' : String(v);
-};
-
-/** Flat results from WebAssembly, written as the type they belong to. */
-function show(type, flat) {
-  if (!Array.isArray(type)) return number(flat.shift(), type);
-  return `(${type.map((t) => show(t, flat)).join(', ')})`;
-}
-
-const flatten = (type) => (Array.isArray(type) ? type.flatMap(flatten) : [type]);
 const time = (ms) => (ms < 0.1 ? 'less than 0.1 ms' : `${ms < 10 ? ms.toFixed(1) : Math.round(ms)} ms`);
 
 function stop(message) {
@@ -52,10 +40,15 @@ async function showMain(main) {
   const took = element('small');
   box.append(element('code', 'main'), out, took);
   $('values').append(box);
+  if (!shown(main.result)) {
+    out.remove();
+    took.textContent = `${main.type}. The playground shows numbers, bools, text and tuples of them.`;
+    return;
+  }
   const mine = program;
   try {
-    const r = await values.ask(0, { job: 'call', name: 'main', args: [] });
-    out.textContent = show(main.result, r.value);
+    const r = await calls.ask({ job: 'call', name: 'main', args: [], type: main.result });
+    out.textContent = r.text;
     took.textContent = `${main.type}, ${time(r.took)}`;
     if (mine === program) $('announce').textContent = `main is ${out.textContent}`;
   } catch (e) {
@@ -101,8 +94,8 @@ function showCall(f) {
       args.push(type === 'bool' ? Number(text === 'true') : type === 'i64' ? BigInt(text) : Number(text));
     }
     try {
-      const r = await values.ask(0, { job: 'call', name: f.name, args });
-      out.textContent = `${show(f.result, r.value)}  (${time(r.took)})`;
+      const r = await calls.ask({ job: 'call', name: f.name, args, type: f.result });
+      out.textContent = `${r.text}  (${time(r.took)})`;
     } catch (error) {
       if (error.message !== 'replaced') out.textContent = error.message;
     }
@@ -111,39 +104,20 @@ function showCall(f) {
   $('values').append(form);
 }
 
-// Keys for games: the playground turns them into bits.
+// Buttons for the keys, where there is no keyboard
 
-const KEYS = { ArrowLeft: 1, ArrowRight: 2, ArrowUp: 4, ArrowDown: 8, ' ': 16, a: 1, d: 2, w: 4, s: 8 };
-const picture = $('picture');
-let held = 0;
-for (const [type, down] of [['keydown', true], ['keyup', false]]) {
-  picture.addEventListener(type, (e) => {
-    const bit = KEYS[e.key.length === 1 ? e.key.toLowerCase() : e.key];
-    if (!bit || !program?.purpose.game || e.ctrlKey || e.metaKey || e.altKey) return;
-    e.preventDefault();
-    held = down ? held | bit : held & ~bit;
-    if (!e.repeat) screen.press(bit, down);
-  });
-}
-// Keys that go up elsewhere aren't heard here.
-picture.addEventListener('blur', () => {
-  screen.press(held, false);
-  held = 0;
-});
-picture.addEventListener('pointerdown', () => screen.press(16, true));
-for (const type of ['pointerup', 'pointercancel', 'pointerleave']) picture.addEventListener(type, () => screen.press(16, false));
-for (const [label, text, bit] of [['Left', '←', 1], ['Right', '→', 2], ['Up', '↑', 4], ['Down', '↓', 8], ['Space', 'Space', 16]]) {
+for (const [label, text, code] of [['Left', '←', 'ArrowLeft'], ['Right', '→', 'ArrowRight'], ['Up', '↑', 'ArrowUp'], ['Down', '↓', 'ArrowDown'], ['Space', 'Space', 'Space']]) {
   const b = element('button', text, { type: 'button', 'aria-label': label });
   b.addEventListener('pointerdown', (e) => {
     b.setPointerCapture(e.pointerId);
-    screen.press(bit, true);
+    player.key(code, true);
   });
-  for (const type of ['pointerup', 'pointercancel']) b.addEventListener(type, () => screen.press(bit, false));
+  for (const type of ['pointerup', 'pointercancel']) b.addEventListener(type, () => player.key(code, false));
   // From a keyboard, a button is a single press.
   b.addEventListener('click', (e) => {
     if (e.detail === 0) {
-      screen.press(bit, true);
-      screen.press(bit, false);
+      player.key(code, true);
+      player.key(code, false);
     }
   });
   b.addEventListener('contextmenu', (e) => e.preventDefault());
@@ -152,33 +126,46 @@ for (const [label, text, bit] of [['Left', '←', 1], ['Right', '→', 2], ['Up'
 
 // Running
 
+const SIZE = { width: 1024, height: 1024 };
+
 function showPause() {
-  $('pause').textContent = screen.playing ? 'Pause' : 'Play';
+  $('pause').textContent = player.playing ? 'Pause' : 'Play';
 }
 
-function draw(options) {
-  stop('');
-  const { moving, game } = program.purpose;
+function showListen() {
+  $('listen').textContent = player.listening ? 'Stop sound' : 'Play sound';
+}
+
+player.onprint = (parts) => {
+  $('console').hidden = false;
+  $('console').append(...parts.map(([stream, text]) => (stream === 2 ? element('span', text, { class: 'error' }) : text)));
+};
+
+/** Runs `main!`, which prints, draws, or goes on for as long as it is shown. */
+async function start({ keep = false, play = !calm.matches } = {}) {
+  const mine = program;
+  const paused = keep && info.running && !player.playing && $('stopped').hidden;
   $('rate').textContent = '';
-  const done = screen.show(program, { play: !calm.matches, ...options });
-  $('pause').hidden = !moving;
-  $('restart').hidden = !moving;
-  $('keys').hidden = !game;
-  $('hint').hidden = !game;
+  const next = await player.start(mine.module, { keep, play: play && !paused, ...SIZE });
+  if (mine !== program) return;
+  info = next ?? {};
+  $('stage').hidden = !info.drawn && !info.running;
+  $('pause').hidden = $('restart').hidden = !info.running;
+  $('keys').hidden = $('hint').hidden = !info.keys;
+  $('sound').hidden = info.sound === undefined;
   showPause();
-  return done;
+  showListen();
+  if (info.code) $('values').append(element('p', `The program ended with status ${info.code}.`));
+  if (!$('console').hidden) $('announce').textContent = $('console').textContent.slice(0, 200);
 }
 
-screen.onrate = (rate, size) => {
-  $('rate').textContent = `${rate} frames a second, ${size} × ${size}`;
+player.onrate = (rate) => {
+  $('rate').textContent = `${rate} frames a second`;
 };
-screen.onerror = (message) => {
+player.onerror = (message) => {
   stop(message);
   showPause();
-};
-speaker.onerror = (message) => {
-  stop(message);
-  $('listen').textContent = 'Play sound';
+  showListen();
 };
 
 async function run({ fresh = false } = {}) {
@@ -203,60 +190,73 @@ async function run({ fresh = false } = {}) {
     $('announce').textContent = `Line ${next.diagnostics[0].line}: ${next.diagnostics[0].message}`;
     return;
   }
-  const before = program;
   program = next;
   $('status').textContent = `${next.wasm.length} bytes of WebAssembly, compiled in ${next.took.toFixed(1)} ms`;
   $('announce').textContent = '';
   $('wat-text').textContent = next.wat;
-  const { purpose } = next;
+  $('console').hidden = true;
+  $('console').replaceChildren();
+  $('values').replaceChildren();
+  stop('');
 
-  values.load(next.module);
-  $('values').replaceChildren(...purpose.advice.map((a) => element('p', a)));
-  if (purpose.main) showMain(purpose.main);
-  purpose.calls.forEach(showCall);
-
-  $('sound').hidden = !purpose.sound;
-  if (purpose.sound) sounds.load(next.module);
-  if ((fresh || !purpose.sound) && speaker.playing) {
-    speaker.stop();
-    $('listen').textContent = 'Play sound';
+  if (next.missing) {
+    const [host, name] = next.missing;
+    $('values').append(element('p', `This program needs “${name}” from “${host}”, which the playground doesn’t have.`));
   }
-
-  $('stage').hidden = !purpose.picture;
-  if (purpose.picture) {
-    pictures.load(next.module);
-    const paused = !fresh && before?.purpose.moving && !screen.playing && $('stopped').hidden;
-    draw({ keep: !fresh, ...(paused && { play: false }) });
+  calls.load(next.module);
+  if (next.command && !next.missing) {
+    start({ keep: !fresh });
   } else {
-    screen.pause();
-    stop('');
+    info = {};
+    player.stop();
+    showListen();
+    $('sound').hidden = true;
+    $('stage').hidden = true;
+    if (next.main) showMain(next.main);
+    else if (!next.calls.length) $('values').append(element('p', 'This file has functions for other programs to import. Add a main or a main! to see something here.'));
   }
+  next.calls.forEach(showCall);
 }
 
 $('pause').addEventListener('click', () => {
-  if (screen.playing) {
-    screen.pause();
+  if (player.playing) {
+    player.pause();
   } else {
     stop('');
-    screen.resume();
+    player.resume();
   }
   showPause();
 });
-$('restart').addEventListener('click', () => draw({ play: true }));
+$('restart').addEventListener('click', () => {
+  stop('');
+  start({ play: true });
+});
+
+/** Draws the sound that plays. */
+function wave() {
+  const canvas = $('wave');
+  const { width, height } = canvas;
+  const pen = canvas.getContext('2d');
+  const samples = new Float32Array(1024);
+  if (player.listening) player.sound.getFloatTimeDomainData(samples);
+  pen.clearRect(0, 0, width, height);
+  pen.strokeStyle = getComputedStyle(canvas).color;
+  pen.lineWidth = 2;
+  pen.beginPath();
+  samples.forEach((v, i) => pen.lineTo((i / samples.length) * width, height / 2 - (v * height) / 2.1));
+  pen.stroke();
+  if (player.listening) requestAnimationFrame(wave);
+}
 
 $('listen').addEventListener('click', async () => {
-  if (speaker.playing) {
-    speaker.stop();
+  if (player.listening) {
+    player.silence();
   } else {
     stop('');
-    await speaker.start();
-    const wave = () => {
-      speaker.wave($('wave'), getComputedStyle($('wave')).color);
-      if (speaker.playing) requestAnimationFrame(wave);
-    };
+    await player.listen();
     wave();
   }
-  $('listen').textContent = speaker.playing ? 'Stop sound' : 'Play sound';
+  showListen();
 });
 
 // Editing

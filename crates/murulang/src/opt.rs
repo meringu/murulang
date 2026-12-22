@@ -1,12 +1,15 @@
-//! Makes the program smaller and faster. Everything here relies on functions being pure: work may be moved, merged or
-//! dropped without anyone noticing.
+//! Makes the program smaller and faster. Work without effects may be moved, merged or dropped without anyone noticing.
+//! What calls the host or touches memory is `ordered`: it runs exactly as often, and in the same order, as it is written.
 
 use crate::ir::{Body, Const, E, FnId, Func, Local, if_, let_, op1, op2, truth};
-use crate::wasm::{Instr, op};
+use crate::wasm::{Instr, mem, op};
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 
 /// Functions up to this size are copied into their callers.
 const INLINE_SIZE: usize = 40;
+/// The same for functions with effects, where a copy rarely lets anything be left out.
+const INLINE_ORDERED: usize = 9;
 /// Callers stop growing here.
 const MAX_SIZE: usize = 4000;
 
@@ -14,10 +17,11 @@ pub fn calls(f: &Func) -> Vec<FnId> {
     let mut out = Vec::new();
     match &f.body {
         Body::Ir(e) => e.visit(&mut |e| {
-            if let E::Call(f, _) = e {
+            if let E::Call(f, _) | E::Slot(f) = e {
                 out.push(*f);
             }
         }),
+        Body::Host { .. } => {}
         Body::Raw(code) => out.extend(code.iter().filter_map(|i| match i {
             Instr::Call(f) | Instr::ReturnCall(f) => Some(*f),
             _ => None,
@@ -74,6 +78,63 @@ pub fn groups(funcs: &[Func]) -> Vec<Vec<FnId>> {
     out
 }
 
+/// What the optimiser knows about every function.
+pub struct Facts {
+    pub results: Vec<Vec<crate::wasm::ValTy>>,
+    /// Whether calling it has an effect.
+    pub ordered: Vec<bool>,
+}
+
+impl Facts {
+    pub fn new(funcs: &[Func]) -> Facts {
+        let mut ordered: Vec<bool> = funcs
+            .iter()
+            .map(|f| match &f.body {
+                Body::Host { pure, .. } => !pure,
+                Body::Raw(_) => false,
+                Body::Ir(e) => {
+                    let mut uses = false;
+                    e.visit(&mut |e| uses |= matches!(e, E::Mem(..)));
+                    uses
+                }
+            })
+            .collect();
+        for group in groups(funcs) {
+            let any = group.iter().any(|&f| ordered[f] || calls(&funcs[f]).iter().any(|c| ordered[*c]));
+            group.iter().for_each(|&f| ordered[f] = any);
+        }
+        Facts { results: funcs.iter().map(|f| f.results.clone()).collect(), ordered }
+    }
+
+    pub fn ordered(&self, e: &E) -> bool {
+        let mut any = false;
+        e.visit(&mut |e| any |= self.starts(e));
+        any
+    }
+
+    /// Whether this expression itself has an effect, apart from those inside it.
+    fn starts(&self, e: &E) -> bool {
+        match e {
+            E::Mem(..) => true,
+            E::Call(f, _) => self.ordered[*f],
+            _ => false,
+        }
+    }
+
+    /// Whether `l` is used before anything with an effect. None if this doesn't use it, and has no effect.
+    fn reaches(&self, e: &E, l: Local) -> Option<bool> {
+        match e {
+            E::Local(x) => (*x == l).then_some(true),
+            // Either side might not run.
+            E::If(c, ..) => self.reaches(c, l).or(Some(false)),
+            _ => {
+                let inside = e.children().find_map(|c| self.reaches(c, l));
+                inside.or(self.starts(e).then_some(false))
+            }
+        }
+    }
+}
+
 pub fn optimise(funcs: &mut [Func]) {
     let order = groups(funcs);
     let mut sites = vec![0; funcs.len()];
@@ -81,22 +142,23 @@ pub fn optimise(funcs: &mut [Func]) {
         calls(f).into_iter().for_each(|c| sites[c] += 1);
     }
     let mut inline = vec![false; funcs.len()];
-    let results: Vec<_> = funcs.iter().map(|f| f.results.clone()).collect();
+    let facts = Facts::new(funcs);
     for group in order {
         let recursive = group.len() > 1 || calls(&funcs[group[0]]).contains(&group[0]);
         for &id in &group {
             let Body::Ir(body) = &mut funcs[id].body else { continue };
             let mut e = std::mem::replace(body, truth(false));
             let mut locals = std::mem::take(&mut funcs[id].locals);
-            e = settle(e, &locals, &results);
+            e = settle(e, &locals, &facts);
             let mut budget = MAX_SIZE.saturating_sub(e.size());
             expand(&mut e, funcs, &inline, &mut locals, &mut budget);
-            e = settle(e, &locals, &results);
+            e = settle(e, &locals, &facts);
             if e.size() <= MAX_SIZE {
-                share(&mut e, &mut locals, &results);
-                e = settle(e, &locals, &results);
+                share(&mut e, &mut locals, &facts);
+                e = settle(e, &locals, &facts);
             }
-            let small = e.size() <= INLINE_SIZE || (sites[id] == 1 && funcs[id].export.is_none());
+            let limit = if facts.ordered[id] { INLINE_ORDERED } else { INLINE_SIZE };
+            let small = e.size() <= limit || (sites[id] == 1 && funcs[id].export.is_none());
             inline[id] = !recursive && small;
             funcs[id].locals = locals;
             funcs[id].body = Body::Ir(e);
@@ -105,18 +167,42 @@ pub fn optimise(funcs: &mut [Func]) {
 }
 
 type Types = [crate::wasm::ValTy];
-type Results = [Vec<crate::wasm::ValTy>];
 
 /// Simplifies until nothing changes.
-fn settle(mut e: E, locals: &Types, results: &Results) -> E {
+fn settle(mut e: E, locals: &Types, facts: &Facts) -> E {
     for _ in 0..8 {
-        let before = e.clone();
-        e = simplify(e, locals, results);
-        if e == before {
+        let before = fingerprint(&e);
+        e = simplify(e, locals, facts);
+        if fingerprint(&e) == before {
             break;
         }
     }
     e
+}
+
+/// A number that changes when the expression does, but for one chance in 2^64. Then it is only simplified less.
+fn fingerprint(e: &E) -> u64 {
+    struct Mix(u64);
+    impl Hasher for Mix {
+        fn finish(&self) -> u64 {
+            self.0
+        }
+        fn write(&mut self, bytes: &[u8]) {
+            bytes.iter().for_each(|b| self.write_u64(*b as u64));
+        }
+        fn write_u32(&mut self, n: u32) {
+            self.write_u64(n as u64);
+        }
+        fn write_usize(&mut self, n: usize) {
+            self.write_u64(n as u64);
+        }
+        fn write_u64(&mut self, n: u64) {
+            self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+    }
+    let mut mix = Mix(0);
+    e.hash(&mut mix);
+    mix.finish()
 }
 
 fn expand(e: &mut E, funcs: &[Func], inline: &[bool], locals: &mut Vec<crate::wasm::ValTy>, budget: &mut usize) {
@@ -146,13 +232,13 @@ fn rename(e: &mut E, base: usize) {
         E::Let(ls, ..) => ls.iter_mut().for_each(|l| *l += base),
         _ => {}
     }
-    e.children_mut().into_iter().for_each(|c| rename(c, base));
+    e.children_mut().for_each(|c| rename(c, base));
 }
 
 fn uses(e: &E, l: Local) -> usize {
     match e {
         E::Local(x) => usize::from(*x == l),
-        _ => e.children().into_iter().map(|c| uses(c, l)).sum(),
+        _ => e.children().map(|c| uses(c, l)).sum(),
     }
 }
 
@@ -161,7 +247,7 @@ fn replace(e: &mut E, l: Local, with: &E) {
         *e = with.clone();
         return;
     }
-    e.children_mut().into_iter().for_each(|c| replace(c, l, with));
+    e.children_mut().for_each(|c| replace(c, l, with));
 }
 
 /// Whether the value is known to be 0 or 1.
@@ -175,17 +261,35 @@ pub fn is_bool(e: &E) -> bool {
     }
 }
 
-fn simplify(mut e: E, locals: &Types, results: &Results) -> E {
+fn simplify(mut e: E, locals: &Types, facts: &Facts) -> E {
     for c in e.children_mut() {
         let child = std::mem::replace(c, E::Multi(vec![]));
-        *c = simplify(child, locals, results);
+        *c = simplify(child, locals, facts);
     }
     match e {
         E::Op1(o, a) => simplify_op1(o, *a),
+        // Everything times 0 is 0, but the other side may still have to run.
+        E::Op2(o @ (0x6c | 0x71 | 0x7e | 0x83), a, b)
+            if int(&b) == Some(0) && facts.ordered(&a) || int(&a) == Some(0) && facts.ordered(&b) =>
+        {
+            op2(o, *a, *b)
+        }
         E::Op2(o, a, b) => simplify_op2(o, *a, *b),
+        E::If(c, a, b) if a == b && facts.ordered(&c) => E::If(c, a, b),
         E::If(c, a, b) => simplify_if(*c, *a, *b),
-        E::Let(ls, v, b) => simplify_let(ls, *v, *b, locals, results),
+        E::Let(ls, v, b) => simplify_let(ls, *v, *b, locals, facts),
         E::Call(f, args) => E::Call(f, flatten(args)),
+        E::Mem(o, offset, mut args) => {
+            args = flatten(args);
+            // Constant distances from an address fit in the instruction.
+            if mem::has_offset(o)
+                && let E::Op2(0x6a, base, n) = &args[0]
+                && let Some(n @ 0..0x10000) = int(n)
+            {
+                return E::Mem(o, offset + n as u32, [vec![(**base).clone()], args[1..].to_vec()].concat());
+            }
+            E::Mem(o, offset, args)
+        }
         E::Multi(items) => {
             let mut items = flatten(items);
             if items.len() == 1 { items.remove(0) } else { E::Multi(items) }
@@ -204,22 +308,36 @@ fn flatten(items: Vec<E>) -> Vec<E> {
         .collect()
 }
 
-fn simplify_let(mut ls: Vec<Local>, v: E, mut b: E, locals: &Types, results: &Results) -> E {
+fn simplify_let(mut ls: Vec<Local>, v: E, mut b: E, locals: &Types, facts: &Facts) -> E {
     match v {
         E::Let(inner, iv, ib) => {
-            let body = simplify_let(ls, *ib, b, locals, results);
-            return simplify_let(inner, *iv, body, locals, results);
+            let body = simplify_let(ls, *ib, b, locals, facts);
+            return simplify_let(inner, *iv, body, locals, facts);
         }
         // Name each part on its own.
         E::Multi(items) => {
             for item in items.into_iter().rev() {
-                let n = item.types(locals, results).len();
+                let n = item.types(locals, &facts.results).len();
                 let own = ls.split_off(ls.len() - n);
-                b = simplify_let(own, item, b, locals, results);
+                b = simplify_let(own, item, b, locals, facts);
             }
             return b;
         }
         _ => {}
+    }
+    if facts.ordered(&v) {
+        if let [l] = ls[..]
+            && uses(&b, l) == 1
+            && facts.reaches(&b, l) == Some(true)
+        {
+            replace(&mut b, l, &v);
+            return b;
+        }
+        let same = |items: &[E]| items.len() == ls.len() && items.iter().zip(&ls).all(|(i, l)| *i == E::Local(*l));
+        return match &b {
+            E::Multi(items) if same(items) => v,
+            _ => let_(ls, v, b),
+        };
     }
     if let [l] = ls[..] {
         let n = uses(&b, l);
@@ -516,7 +634,7 @@ fn eval2(o: u16, a: Const, b: Const) -> Option<Const> {
 }
 
 /// Computes repeated work once: if an expression certainly runs and also occurs elsewhere, it gets a name.
-fn share(e: &mut E, locals: &mut Vec<crate::wasm::ValTy>, results: &Results) {
+fn share(e: &mut E, locals: &mut Vec<crate::wasm::ValTy>, facts: &Facts) {
     loop {
         let mut bound = Vec::new();
         e.visit(&mut |x| {
@@ -526,7 +644,7 @@ fn share(e: &mut E, locals: &mut Vec<crate::wasm::ValTy>, results: &Results) {
         });
         bound.sort_unstable();
         let mut found: HashMap<&E, (usize, bool)> = HashMap::new();
-        count(e, true, &bound, &mut found);
+        count(e, true, &bound, facts, &mut found);
         let best = found
             .into_iter()
             .filter(|(_, (n, certain))| *n > 1 && *certain)
@@ -536,45 +654,52 @@ fn share(e: &mut E, locals: &mut Vec<crate::wasm::ValTy>, results: &Results) {
             .cloned();
         let Some(best) = best else { break };
         let l = locals.len();
-        locals.push(best.types(locals, results)[0]);
+        locals.push(best.types(locals, &facts.results)[0]);
         replace_all(e, &best, l);
         *e = let_(vec![l], best, std::mem::replace(e, truth(false)));
     }
-    share_inner(e, locals, results);
+    share_inner(e, locals, facts);
 }
 
-fn share_inner(e: &mut E, locals: &mut Vec<crate::wasm::ValTy>, results: &Results) {
+fn share_inner(e: &mut E, locals: &mut Vec<crate::wasm::ValTy>, facts: &Facts) {
     match e {
         E::If(c, a, b) => {
-            share_inner(c, locals, results);
-            share(a, locals, results);
-            share(b, locals, results);
+            share_inner(c, locals, facts);
+            share(a, locals, facts);
+            share(b, locals, facts);
         }
         E::Let(_, v, b) => {
-            share_inner(v, locals, results);
-            share(b, locals, results);
+            share_inner(v, locals, facts);
+            share(b, locals, facts);
         }
-        _ => e.children_mut().into_iter().for_each(|c| share_inner(c, locals, results)),
+        _ => e.children_mut().for_each(|c| share_inner(c, locals, facts)),
     }
 }
 
-/// Counts each expression that is worth naming. Returns whether `e` uses a local that is bound inside the root.
-fn count<'a>(e: &'a E, certain: bool, bound: &[Local], found: &mut HashMap<&'a E, (usize, bool)>) -> bool {
+/// Counts each expression that is worth naming. Returns whether `e` has to stay where it is, because it has an effect
+/// or uses a local that is bound inside the root.
+fn count<'a>(
+    e: &'a E,
+    certain: bool,
+    bound: &[Local],
+    facts: &Facts,
+    found: &mut HashMap<&'a E, (usize, bool)>,
+) -> bool {
     let inner = match e {
         E::Local(l) => return bound.binary_search(l).is_ok(),
         E::Const(_) => return false,
         E::If(c, a, b) => {
-            let c = count(c, certain, bound, found);
-            let a = count(a, false, bound, found);
-            let b = count(b, false, bound, found);
+            let c = count(c, certain, bound, facts, found);
+            let a = count(a, false, bound, facts, found);
+            let b = count(b, false, bound, facts, found);
             return c | a | b;
         }
         E::Let(_, v, b) => {
-            count(v, certain, bound, found);
-            count(b, certain, bound, found);
+            count(v, certain, bound, facts, found);
+            count(b, certain, bound, facts, found);
             return true;
         }
-        _ => e.children().into_iter().fold(false, |inner, c| count(c, certain, bound, found) | inner),
+        _ => e.children().fold(facts.starts(e), |inner, c| count(c, certain, bound, facts, found) | inner),
     };
     let single = match e {
         E::Op1(..) | E::Op2(..) => e.size() > 2,
@@ -593,5 +718,5 @@ fn replace_all(e: &mut E, what: &E, l: Local) {
         *e = E::Local(l);
         return;
     }
-    e.children_mut().into_iter().for_each(|c| replace_all(c, what, l));
+    e.children_mut().for_each(|c| replace_all(c, what, l));
 }

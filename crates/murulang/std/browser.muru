@@ -1,0 +1,216 @@
+# A canvas on a web page, with keys, the pointer and sound. The page runs the program with `browser.js`. Positions and sizes
+# are in points of the canvas, from its left and top. Colours are (red, green, blue), each from 0 to 1.
+
+type Color = (f64, f64, f64)
+
+# What a running program is told. `Frame` comes before each time that the screen is drawn, with the seconds since the start.
+# Keys have the names of the places on the keyboard, such as "ArrowLeft", "KeyA" and "Space".
+type Event =
+  Frame(f64) | KeyDown(bytes) | KeyUp(bytes) | PointerMove(f64, f64) | PointerDown(f64, f64) | PointerUp(f64, f64)
+
+host store! : (i32, i32) -> () from "murulang"
+host store_float! : (i32, f32) -> () from "murulang"
+host bytes! : (i32, i32, i32) -> bytes from "murulang"
+
+host events! : (s, (s, i32, f64, f64) ->! s) -> () from "browser"
+host key! : (i32, i32) -> i32 from "browser"
+host take_keys! : () from "browser"
+host canvas_width! : i32 from "browser"
+host canvas_height! : i32 from "browser"
+host set_size! : (i32, i32) -> () from "browser"
+host rows! : (i32, i32, (f64, f64, f64), (i32, i32, i32, i32, (f64, f64, f64)) ->! i32) -> () from "browser"
+host samples! : ((i32, i32, f64, f64) ->! i32) -> () from "browser"
+
+host set_color! : (f64, f64, f64) -> () from "browser"
+host set_alpha! : f64 -> () from "browser"
+host set_line! : (f64, bool) -> () from "browser"
+host set_font! : (f64, bytes) -> () from "browser"
+host set_align! : (f64, f64) -> () from "browser"
+host clear_all! : () from "browser"
+host rect! : (f64, f64, f64, f64) -> () from "browser"
+host begin! : () from "browser"
+host move! : (f64, f64) -> () from "browser"
+host line! : (f64, f64) -> () from "browser"
+host curve! : (f64, f64, f64, f64, f64, f64) -> () from "browser"
+host arc_to! : (f64, f64, f64, f64, f64) -> () from "browser"
+host close! : () from "browser"
+host fill_path! : () from "browser"
+host stroke_path! : () from "browser"
+host write! : (f64, f64, bytes) -> () from "browser"
+host measure! : bytes -> f64 from "browser"
+host push! : () from "browser"
+host pop! : () from "browser"
+host shift! : (f64, f64) -> () from "browser"
+host turn! : f64 -> () from "browser"
+host grow! : (f64, f64) -> () from "browser"
+
+# Keeps the program running after `main!`. For each event, the function gives the next state from the last one. It can
+# draw and print. The first event is `Frame(0)`.
+export run! : (s, (s, Event) ->! s) -> ()
+run!(start, next!) = events!(start, (state, kind, a, b) => next!(state, event!(kind, a, b)))
+
+event! : (i32, f64, f64) -> Event
+event!(kind, a, b) =
+  match kind
+    1 -> KeyDown(name!)
+    2 -> KeyUp(name!)
+    3 -> PointerMove(a, b)
+    4 -> PointerDown(a, b)
+    5 -> PointerUp(a, b)
+    _ -> Frame(a)
+
+name! : bytes
+name! =
+  block = alloc!(12 + 64)
+  size = key!(block + 12, 64)
+  store!(block + 8, size)
+  bytes!(block, block + 12, size)
+
+# Asks for `KeyDown` and `KeyUp` while the canvas has the focus. Without this, keys such as the arrows scroll the page.
+export capture_keys! : ()
+capture_keys! = take_keys!
+
+# The width of the canvas
+export width! : f64
+width! = f64(canvas_width!)
+
+# The height of the canvas
+export height! : f64
+height! = f64(canvas_height!)
+
+# Changes how many points the canvas has, and empties it
+export resize! : (i32, i32) -> ()
+resize!(width, height) = set_size!(width, height)
+
+# Fills the canvas with a picture of some columns and rows. `color` gives the colour of a point, whose position goes from 0
+# to 1 both ways. It also gets the three `values`. Several processor cores work on it, each on some of the rows.
+export pixels! : (i32, i32, (f64, f64, f64), (f64, f64, (f64, f64, f64)) -> Color) -> ()
+pixels!(columns, height, values, color) =
+  rows!(columns, height, values, (at, w, h, row, v) => row!(at, w, (f64(row) + 0.5) / f64(h), v, color))
+
+# Makes one row, as four bytes for each point. `at` is where the last one was, or 0.
+row! : (i32, i32, f64, (f64, f64, f64), (f64, f64, (f64, f64, f64)) -> Color) -> i32
+row!(at, width, y, values, color) =
+  block = if at == 0 then alloc!(width * 4) else at
+  points!(block, 0, width, y, values, color)
+  block
+
+points! : (i32, i32, i32, f64, (f64, f64, f64), (f64, f64, (f64, f64, f64)) -> Color) -> ()
+points!(at, column, width, y, values, color) =
+  if column == width then
+    ()
+  else
+    (r, g, b) = color((f64(column) + 0.5) / f64(width), y, values)
+    store!(at, part(r) | part(g) << 8 | part(b) << 16 | 0xff000000)
+    points!(at + 4, column + 1, width, y, values, color)
+
+part : f64 -> i32
+part(x) = i32(max(0, min(1, x)) * 255 + 0.5)
+
+# Offers a sound, which the page plays when somebody asks for it. The function gives the position of the loudspeaker, from
+# -1 to 1, at a time in seconds.
+export play! : (f64 -> f64) -> ()
+play!(position) = samples!((at, count, first, rate) => sound!(at, count, first, rate, position))
+
+sound! : (i32, i32, f64, f64, f64 -> f64) -> i32
+sound!(at, count, first, rate, position) =
+  block = if at == 0 then alloc!(count * 4) else at
+  waves!(block, 0, count, first, rate, position)
+  block
+
+waves! : (i32, i32, i32, f64, f64, f64 -> f64) -> ()
+waves!(at, n, count, first, rate, position) =
+  if n == count then
+    ()
+  else
+    store_float!(at, f32(max(-1, min(1, position((first + f64(n)) / rate)))))
+    waves!(at + 4, n + 1, count, first, rate, position)
+
+# The colour of what is drawn next
+export color! : Color -> ()
+color!((r, g, b)) = set_color!(r, g, b)
+
+# How solid what is drawn next is, from 0 (not visible) to 1
+export alpha! : f64 -> ()
+alpha!(amount) = set_alpha!(amount)
+
+# The width of the lines drawn next, and whether they have round ends
+export line_style! : (f64, bool) -> ()
+line_style!(width, round) = set_line!(width, round)
+
+# The height and the CSS font family of the text written next, such as `(20, "sans-serif")`
+export font! : (f64, bytes) -> ()
+font!(size, family) = set_font!(size, family)
+
+# Which part of a text goes to its position: (0, 0) is its left and top, (0.5, 0.5) its middle, (1, 1) its right and
+# bottom.
+export align! : (f64, f64) -> ()
+align!(across, down) = set_align!(across, down)
+
+# Empties the canvas
+export clear! : ()
+clear! = clear_all!
+
+# A filled rectangle, from its left and top edges
+export fill_rect! : (f64, f64, f64, f64) -> ()
+fill_rect!(left, top, width, height) = rect!(left, top, width, height)
+
+# Starts a new shape
+export begin_path! : ()
+begin_path! = begin!
+
+# Goes to a point without a line
+export move_to! : (f64, f64) -> ()
+move_to!(x, y) = move!(x, y)
+
+# Adds a line to a point
+export line_to! : (f64, f64) -> ()
+line_to!(x, y) = line!(x, y)
+
+# Adds a Bézier curve: two points that pull it, then the one where it ends
+export curve_to! : ((f64, f64), (f64, f64), (f64, f64)) -> ()
+curve_to!((x1, y1), (x2, y2), (x, y)) = curve!(x1, y1, x2, y2, x, y)
+
+# Adds a part of a circle around a point, clockwise from one angle to another. Angles are in radians, from the right.
+export arc! : (f64, f64, f64, f64, f64) -> ()
+arc!(x, y, radius, from, to) = arc_to!(x, y, max(0, radius), from, to)
+
+# Joins the end of the shape to its start
+export close_path! : ()
+close_path! = close!
+
+# Fills the shape
+export fill! : ()
+fill! = fill_path!
+
+# Draws the lines of the shape
+export stroke! : ()
+stroke! = stroke_path!
+
+# Writes text at a point
+export text! : (f64, f64, bytes) -> ()
+text!(x, y, words) = write!(x, y, words)
+
+# How wide a text is in the current font
+export text_width! : bytes -> f64
+text_width!(words) = measure!(words)
+
+# Keeps the colour, styles and movements, for `restore!`
+export save! : ()
+save! = push!
+
+# Goes back to what the last `save!` kept
+export restore! : ()
+restore! = pop!
+
+# Moves what is drawn next
+export translate! : (f64, f64) -> ()
+translate!(x, y) = shift!(x, y)
+
+# Turns what is drawn next clockwise around (0, 0), by an angle in radians
+export rotate! : f64 -> ()
+rotate!(angle) = turn!(angle)
+
+# Makes what is drawn next wider and higher
+export scale! : (f64, f64) -> ()
+scale!(across, down) = grow!(across, down)

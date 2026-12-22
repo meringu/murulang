@@ -1,9 +1,11 @@
 # The last two parameters are the pointer's position. Move it around!
-import color from "color.wasm"
-import math from "math.wasm"
+import "canvas.muru"
+import "color.muru"
+import std/math
 
-export pixel : (f64, f64, f64, f64, f64) -> (f64, f64, f64)
-pixel(x, y, time, mx, my) =
+main! = canvas.follow!(julia)
+
+julia(x, y, time, mx, my) =
   cx = mx * 1.2 - 1 + math.sin(time * 0.4) * 0.03
   cy = my * 1.2 + math.cos(time * 0.3) * 0.03
   escape(cx, cy, x * 3 - 1.5, y * 3 - 1.5, 0)

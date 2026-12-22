@@ -1,6 +1,6 @@
 //! A language server: errors, hover, definitions, references, rename, completion, symbols and parameter help.
 
-use murulang::analysis::{Analysis, BUILTIN_DOCS, Name, Origin, analyse, library_doc};
+use murulang::analysis::{Analysis, BUILTIN_DOCS, Name, Origin, analyse};
 use murulang::diag::Span;
 use murulang::lexer::WORDS;
 use serde_json::{Value, json};
@@ -118,7 +118,7 @@ fn capabilities() -> Value {
             "documentHighlightProvider": true,
             "documentSymbolProvider": true,
             "renameProvider": { "prepareProvider": true },
-            "completionProvider": { "triggerCharacters": ["."] },
+            "completionProvider": { "triggerCharacters": [".", "/"] },
             "signatureHelpProvider": { "triggerCharacters": ["(", ","] },
         },
         "serverInfo": { "name": "muru", "version": env!("CARGO_PKG_VERSION") },
@@ -234,16 +234,20 @@ impl Document {
             },
             "textDocument/rename" => {
                 let new = params["newName"].as_str().unwrap_or("");
+                let Some(n) = name.filter(|n| definition(n).is_some()) else {
+                    return Err((-32803, "only names from this file can be renamed".into()));
+                };
+                // A name keeps its `!`, whether or not it is typed again.
+                let effect = n.name.ends_with('!');
+                let new = if effect { new.strip_suffix('!').unwrap_or(new) } else { new };
                 let valid = new.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
                     && new.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
                     && new != "_"
                     && !WORDS.contains(&new);
-                let Some(n) = name.filter(|n| definition(n).is_some()) else {
-                    return Err((-32803, "only names from this file can be renamed".into()));
-                };
                 if !valid {
                     return Err((-32803, format!("`{new}` can't be used as a name")));
                 }
+                let new = if effect { format!("{new}!") } else { new.to_string() };
                 let edits: Vec<Value> =
                     self.analysis.same(n).map(|n| json!({ "range": self.range(n.span), "newText": new })).collect();
                 json!({ "changes": { uri: edits } })
@@ -275,9 +279,13 @@ impl Document {
 
     fn completion(&self, byte: usize) -> Value {
         let before = &self.source[..byte];
-        let word = before.trim_end_matches(|c: char| c.is_ascii_alphanumeric() || c == '_');
+        let word = before.trim_end_matches(in_name);
+        if word.rsplit('\n').next() == Some("import std/") {
+            let names = murulang::std_modules::ALL.iter();
+            return names.map(|(name, _)| json!({ "label": name, "kind": 9 })).collect();
+        }
         if let Some(rest) = word.strip_suffix('.') {
-            let start = rest.trim_end_matches(|c: char| c.is_ascii_alphanumeric() || c == '_').len();
+            let start = rest.trim_end_matches(in_name).len();
             let module = self.analysis.modules.iter().find(|m| m.0 == rest[start..]);
             return module.map_or(json!([]), |(_, file, exports)| {
                 exports
@@ -286,7 +294,7 @@ impl Document {
                         let kind = if ty.params.is_some() { 3 } else { 21 };
                         json!({
                             "label": name, "kind": kind, "detail": ty.to_string(),
-                            "documentation": library_doc(file, name),
+                            "documentation": self.analysis.export_doc(file, name),
                         })
                     })
                     .collect()
@@ -333,8 +341,10 @@ impl Document {
         let (mut depth, mut argument) = (0, 0);
         for (i, c) in self.source[..byte].char_indices().rev() {
             match c {
-                ')' => depth += 1,
-                '(' if depth > 0 => depth -= 1,
+                ')' | ']' => depth += 1,
+                '(' | '[' if depth > 0 => depth -= 1,
+                // Commas in a list that is still open don't count.
+                '[' => argument = 0,
                 '(' => {
                     let Some(n) = self.called(i) else { return Value::Null };
                     let params: Vec<Value> =
@@ -355,16 +365,20 @@ impl Document {
     /// The function named just before a parenthesis. The call may not parse yet, so this goes by name.
     fn called(&self, at: usize) -> Option<(String, murulang::types::FnTy)> {
         let before = &self.source[..at];
-        let start = before.trim_end_matches(|c: char| c.is_ascii_alphanumeric() || c == '_').len();
+        let start = before.trim_end_matches(in_name).len();
         let name = &before[start..];
         if let Some(rest) = before[..start].strip_suffix('.') {
-            let m = rest.trim_end_matches(|c: char| c.is_ascii_alphanumeric() || c == '_').len();
+            let m = rest.trim_end_matches(in_name).len();
             let module = self.analysis.modules.iter().find(|x| x.0 == rest[m..])?;
             return module.2.iter().find(|e| e.0 == name).cloned();
         }
         let n = self.analysis.names.iter().find(|n| n.name == name && n.ty.params.is_some())?;
         Some((n.name.clone(), n.ty.clone()))
     }
+}
+
+fn in_name(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_' || c == '!'
 }
 
 /// Where a name from this file is defined.

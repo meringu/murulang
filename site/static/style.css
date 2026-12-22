@@ -197,6 +197,8 @@ i.o { color: var(--soft); }
 .sound { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem; padding: 1rem; border: 1px solid var(--line); border-radius: 0.5rem; background: var(--panel); }
 .sound button { background: var(--accent); color: var(--on-accent); border-color: var(--accent); font-weight: 600; }
 .sound canvas { flex: 1 1 12rem; min-inline-size: 0; block-size: 5rem; }
+#console { margin: 0 0 0.75rem; padding: 0.75rem 1rem; max-block-size: 30rem; overflow: auto; border: 1px solid var(--line); border-radius: 0.5rem; background: var(--panel); font-size: 0.875rem; line-height: 1.5; }
+#console .error { color: var(--error); }
 .value, .call { margin-block: 0.75rem; padding: 0.75rem 1rem; border: 1px solid var(--line); border-radius: 0.5rem; background: var(--panel); }
 .value output, .call output { font-family: var(--mono); overflow-wrap: anywhere; }
 .value output { font-size: 1.5rem; display: block; }
@@ -242,7 +244,7 @@ i.o { color: var(--soft); }
 .table { overflow-x: auto; }
 table { border-collapse: collapse; inline-size: 100%; }
 th, td { padding: 0.4rem 0.75rem 0.4rem 0; border-block-end: 1px solid var(--line); text-align: start; vertical-align: top; }
-td:first-child code { white-space: nowrap; }
+td:first-child code, td code span { white-space: nowrap; }
 .next { margin-block: 3rem 2rem; padding-block-start: 1rem; border-block-start: 1px solid var(--line); }
 @media (min-width: 56rem) {
   .docs { grid-template-columns: 15rem minmax(0, 1fr); }

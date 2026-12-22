@@ -7,3 +7,4 @@ authors.workspace = true
 
 [dev-dependencies]
 wasmtime = { version = "51", default-features = false, features = ["cranelift", "runtime"] }
+wasmtime-wasi = { version = "51", default-features = false, features = ["p1"] }

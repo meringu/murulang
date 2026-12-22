@@ -1,0 +1,29 @@
+# `canvas.film!` calls a function for every frame, and that draws whatever it likes.
+import "canvas.muru"
+import std/list
+import std/math
+
+# Name, distance from the sun, size, days in a year, and colour
+type Planet = (bytes, f64, f64, f64, (f64, f64, f64))
+
+planets : [Planet]
+planets = [
+  ("Mercury", 0.11, 0.008, 88, (0.7, 0.65, 0.6)),
+  ("Venus", 0.18, 0.014, 225, (0.95, 0.8, 0.5)),
+  ("Earth", 0.27, 0.015, 365, (0.35, 0.65, 0.95)),
+  ("Mars", 0.36, 0.011, 687, (0.9, 0.45, 0.3))]
+
+main! = canvas.film!(draw!)
+
+# A second is 40 days. Starting at day 500 spreads the planets out.
+draw!(time) =
+  canvas.clear!((0.04, 0.05, 0.1))
+  canvas.disc!(0.5, 0.5, 0.045, (1, 0.85, 0.35))
+  list.each!(planets, planet => draw_planet!(planet, time * 40 + 500))
+
+draw_planet!((name, distance, size, year, colour), day) =
+  angle = day / year * math.tau
+  x = 0.5 + math.cos(angle) * distance
+  y = 0.5 - math.sin(angle) * distance
+  canvas.disc!(x, y, size, colour)
+  canvas.write!(x, y - size - 0.02, 0.028, name, (0.75, 0.78, 0.85))

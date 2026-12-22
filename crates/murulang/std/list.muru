@@ -1,0 +1,89 @@
+# Lists
+
+# The results of `f` for each item
+export map : ([a], a -> b) -> [b]
+map(list, f) = map_onto(list, f, [])
+
+map_onto : ([a], a -> b, [b]) -> [b]
+map_onto([], _, out) = out
+map_onto([x, ..rest], f, out) = map_onto(rest, f, out ++ [f(x)])
+
+# The items that `keep` is true for
+export filter : ([a], a -> bool) -> [a]
+filter(list, keep) = filter_onto(list, keep, [])
+
+filter_onto : ([a], a -> bool, [a]) -> [a]
+filter_onto([], _, out) = out
+filter_onto([x, ..rest], keep, out) if keep(x) = filter_onto(rest, keep, out ++ [x])
+filter_onto([_, ..rest], keep, out) = filter_onto(rest, keep, out)
+
+# Goes through the list with a running result: `fold([1, 2, 3], 0, (sum, x) => sum + x)` is 6
+export fold : ([a], b, (b, a) -> b) -> b
+fold([], result, _) = result
+fold([x, ..rest], result, f) = fold(rest, f(result, x), f)
+
+# Does something for each item, in order
+export each! : ([a], a ->! ()) -> ()
+each!([], _) = ()
+each!([x, ..rest], act!) =
+  act!(x)
+  each!(rest, act!)
+
+# `fold` for a function that has effects
+export fold! : ([a], b, (b, a) ->! b) -> b
+fold!([], result, _) = result
+fold!([x, ..rest], result, f!) = fold!(rest, f!(result, x), f!)
+
+# `map` for a function that has effects
+export map! : ([a], a ->! b) -> [b]
+map!(list, f!) = fold!(list, [], (out, x) => out ++ [f!(x)])
+
+# Whether `test` is true for at least one item
+export any : ([a], a -> bool) -> bool
+any([], _) = false
+any([x, ..rest], test) = if test(x) then true else any(rest, test)
+
+# Whether `test` is true for every item
+export all : ([a], a -> bool) -> bool
+all([], _) = true
+all([x, ..rest], test) = if test(x) then all(rest, test) else false
+
+# Whether one of the items equals the second argument
+export contains : ([a], a) -> bool
+contains(list, item) = any(list, x => x == item)
+
+# The first item that `test` is true for
+export find : ([a], a -> bool) -> Option(a)
+find([], _) = None
+find([x, ..rest], test) = if test(x) then Some(x) else find(rest, test)
+
+# The same items, the last one first
+export reverse : [a] -> [a]
+reverse(list) = reverse_from(list, len(list), [])
+
+reverse_from : ([a], i32, [a]) -> [a]
+reverse_from(_, 0, out) = out
+reverse_from(list, n, out) = reverse_from(list, n - 1, out ++ [list[n - 1]])
+
+# The whole numbers from `first` up to, but not including, `end`
+export range : (i32, i32) -> [i32]
+range(first, end) = range_onto(first, end, [])
+
+range_onto : (i32, i32, [i32]) -> [i32]
+range_onto(n, end, out) = if n >= end then out else range_onto(n + 1, end, out ++ [n])
+
+# The items in order. `before` says whether the first of two has to come before the second; items for which it doesn't
+# matter stay as they were.
+export sort : ([a], (a, a) -> bool) -> [a]
+sort(list, before) if len(list) < 2 = list
+sort(list, before) =
+  half = len(list) / 2
+  (a, b) = (sort(slice(list, 0, half), before), sort(slice(list, half, len(list)), before))
+  merge(a, 0, b, 0, before, [])
+
+merge : ([a], i32, [a], i32, (a, a) -> bool, [a]) -> [a]
+merge(a, i, b, j, before, out) =
+  if i == len(a) then out ++ slice(b, j, len(b))
+  else if j == len(b) then out ++ slice(a, i, len(a))
+  else if before(b[j], a[i]) then merge(a, i, b, j + 1, before, out ++ [b[j]])
+  else merge(a, i + 1, b, j, before, out ++ [a[i]])

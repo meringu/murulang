@@ -5,12 +5,15 @@ mod lsp;
 use murulang::types::{FnTy, Ty};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use wasmtime::{Config, Engine, Instance, Module, Store, Val};
+use wasmtime::{Config, Engine, Linker, Module, Store, Val};
+use wasmtime_wasi::p1::{self, WasiP1Ctx};
+use wasmtime_wasi::{FsPerms, I32Exit, WasiCtxBuilder};
 
 const USAGE: &str = "\
 muru: compile and run Murulang programs
 
-  muru run FILE.muru [FUNCTION ARGS...]   run `main`, or another exported function
+  muru run FILE.muru [ARGS...]            run a program that has `main!`, as a command
+  muru run FILE.muru [FUNCTION ARGS...]   work out `main`, or another exported function
   muru build FILE.muru [-o OUT.wasm]      compile to WebAssembly
   muru check FILE.muru                    look for errors only
   muru wat FILE.muru                      show the WebAssembly as text
@@ -27,12 +30,14 @@ fn start() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = match args[..] {
-        ["run", file] => run(file, "main", &[]),
-        ["run", file, function, ref values @ ..] => run(file, function, values),
+        ["run", file, ref rest @ ..] => match run(file, rest) {
+            Ok(code) => return code,
+            Err(e) => Err(e),
+        },
         ["build", file] => build(file, &Path::new(file).with_extension("wasm")),
         ["build", file, "-o", out] | ["build", "-o", out, file] => build(file, Path::new(out)),
         ["check", file] => compile(file).map(|_| ()),
-        ["wat", file] => compile(file).map(|o| print!("{}", o.wat)),
+        ["wat", file] => compile(file).map(|o| print!("{}", o.wat())),
         ["types", file] => types(file),
         ["lsp"] | ["lsp", "--stdio"] => lsp::serve().map_err(|e| e.to_string()),
         ["help" | "--help" | "-h"] => {
@@ -84,28 +89,85 @@ fn types(file: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn run(file: &str, function: &str, values: &[&str]) -> Result<(), String> {
+fn run(file: &str, args: &[&str]) -> Result<ExitCode, String> {
     let out = compile(file)?;
-    let (_, ty) = out.exports.iter().find(|(n, _)| n == function).ok_or_else(|| {
-        let names: Vec<&str> = out.exports.iter().map(|(n, _)| n.as_str()).collect();
-        format!("{file} doesn't export `{function}`; it exports {}", names.join(", "))
-    })?;
-    let args = arguments(function, ty, values)?;
+    if let Some(need) = out.needs.iter().find(|n| n.module != WASI) {
+        return Err(format!("{file} uses `{}` from `{}`, which only its host has", need.field, need.module));
+    }
     let mut config = Config::new();
     config.wasm_tail_call(true);
     let engine = Engine::new(&config).map_err(|e| e.to_string())?;
     let module = Module::new(&engine, &out.wasm).map_err(|e| e.to_string())?;
-    let mut store = Store::new(&engine, ());
-    let instance = Instance::new(&mut store, &module, &[]).map_err(|e| e.to_string())?;
+    let mut linker = Linker::new(&engine);
+    p1::add_to_linker_sync(&mut linker, |s| s).map_err(|e| e.to_string())?;
+    let command = out.exports.iter().any(|(n, _)| n == "main!");
+    let host = host(file, if command { args } else { &[] }).map_err(|e| e.to_string())?;
+    let mut store = Store::new(&engine, host);
+    let instance = linker.instantiate(&mut store, &module).map_err(|e| e.to_string())?;
+    if command {
+        let start = instance.get_typed_func::<(), ()>(&mut store, "_start").map_err(|e| e.to_string())?;
+        return match start.call(&mut store, ()) {
+            Ok(()) => Ok(ExitCode::SUCCESS),
+            Err(e) => match e.downcast_ref::<I32Exit>() {
+                Some(exit) => Ok(ExitCode::from(exit.0 as u8)),
+                None => Err(stopped(e)),
+            },
+        };
+    }
+    let (function, values) = args.split_first().map_or(("main", args), |(f, rest)| (*f, rest));
+    let (_, ty) = out.exports.iter().find(|(n, _)| n == function).ok_or_else(|| {
+        let names: Vec<&str> = out.exports.iter().map(|(n, _)| n.as_str()).collect();
+        format!("{file} doesn't export `{function}`; it exports {}", names.join(", "))
+    })?;
+    if !ty.params.iter().flatten().all(numbers) || !shown(&ty.result) {
+        return Err(format!(
+            "`{function} : {ty}` can't be run from here: numbers and bools can go in, and also text out"
+        ));
+    }
+    let args = arguments(function, ty, values)?;
     let f = instance.get_func(&mut store, function).unwrap();
     let mut results = vec![Val::I32(0); f.ty(&store).results().len()];
-    f.call(&mut store, &args, &mut results).map_err(|e| match e.downcast_ref::<wasmtime::Trap>() {
+    f.call(&mut store, &args, &mut results).map_err(stopped)?;
+    let memory = instance.get_memory(&mut store, "memory").map_or(&[][..], |m| m.data(&store));
+    println!("{}", show(&ty.result, &mut results.iter(), memory));
+    Ok(ExitCode::SUCCESS)
+}
+
+const WASI: &str = "wasi_snapshot_preview1";
+
+/// What a command sees: this program's own input, output and environment, and every file.
+fn host(file: &str, args: &[&str]) -> wasmtime::Result<WasiP1Ctx> {
+    let mut host = WasiCtxBuilder::new();
+    host.inherit_stdio().inherit_env().arg(file).args(args);
+    if let Ok(folder) = std::env::current_dir() {
+        host.env("PWD", folder.to_string_lossy());
+    }
+    host.preopened_dir("/", "/", FsPerms::ReadWrite)?;
+    Ok(host.build_p1())
+}
+
+fn stopped(e: wasmtime::Error) -> String {
+    match e.downcast_ref::<wasmtime::Trap>() {
         Some(wasmtime::Trap::StackOverflow) => "the recursion went too deep and ran out of stack".to_string(),
         Some(t) => format!("the program stopped: {t}"),
-        None => e.to_string(),
-    })?;
-    println!("{}", show(&ty.result, &mut results.iter()));
-    Ok(())
+        // The cause, without the places in the compiled program that come before it
+        None => e.root_cause().to_string(),
+    }
+}
+
+fn numbers(t: &Ty) -> bool {
+    match t {
+        Ty::Tuple(ts) => ts.iter().all(numbers),
+        t => matches!(t, Ty::I32 | Ty::I64 | Ty::F32 | Ty::F64 | Ty::Bool),
+    }
+}
+
+/// What `show` can write
+fn shown(t: &Ty) -> bool {
+    match t {
+        Ty::Tuple(ts) => ts.iter().all(shown),
+        t => *t == Ty::Bytes || numbers(t),
+    }
 }
 
 /// Arguments are given flat: a pair takes two.
@@ -140,9 +202,18 @@ fn parts<'a>(t: &'a Ty, out: &mut Vec<&'a Ty>) {
     }
 }
 
-fn show(ty: &Ty, values: &mut std::slice::Iter<Val>) -> String {
+fn show(ty: &Ty, values: &mut std::slice::Iter<Val>, memory: &[u8]) -> String {
     match ty {
-        Ty::Tuple(ts) => format!("({})", ts.iter().map(|t| show(t, values)).collect::<Vec<_>>().join(", ")),
+        Ty::Tuple(ts) => {
+            format!("({})", ts.iter().map(|t| show(t, values, memory)).collect::<Vec<_>>().join(", "))
+        }
+        Ty::Bytes => {
+            // The block that holds it, then where it is and how long
+            values.next();
+            let mut number = || values.next().and_then(Val::i32).unwrap() as u32 as usize;
+            let (at, length) = (number(), number());
+            format!("{:?}", String::from_utf8_lossy(&memory[at..at + length]))
+        }
         _ => match values.next().unwrap() {
             Val::I32(v) if *ty == Ty::Bool => (*v != 0).to_string(),
             Val::I32(v) => v.to_string(),

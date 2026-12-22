@@ -1,49 +1,67 @@
-# Position, speed, fuel, and how it went: 0 flying, 1 landed, 2 crashed
-type Game = ((f64, f64), (f64, f64), f64, i32)
+# Land on the pad, slowly. Left and right push sideways, and up slows the fall.
+import "canvas.muru"
+import "game.muru"
+import "noise.muru"
+import std/list
 
-import noise from "noise.wasm"
+type State = Flying | Landed | Crashed
 
-export start : Game
-start = ((0.2, 0.1), (0.0015, 0), 1, 0)
+# Position, speed, fuel and how it goes
+type Game = ((f64, f64), (f64, f64), f64, State)
 
-# Left and right push sideways, and up slows the fall. Space starts again.
-export step : (Game, i32) -> Game
-step((_, _, _, done), keys) if done != 0 and keys & 16 != 0 = start
-step(((x, y), (vx, vy), fuel, 0), keys) =
+main! = game.play!(start, step, draw!)
+
+start : Game
+start = ((0.2, 0.1), (0.0015, 0), 1, Flying)
+
+step : (Game, i32) -> Game
+step(((x, y), (vx, vy), fuel, Flying), keys) =
   power = if fuel > 0 then 1.0 else 0.0
-  left = bit(keys, 0) * power
-  right = bit(keys, 1) * power
-  up = bit(keys, 2) * power
-  new_vx = vx + (right - left) * 0.00004
+  side = game.across(keys) * power
+  up = if game.held(keys, game.up) then power else 0
+  new_vx = vx + side * 0.00004
   new_vy = vy + 0.00003 - up * 0.00009
-  spent = (left + right + up * 2) * 0.0012
-  result = if y + 0.035 < ground(x) then 0 else verdict(x, vx, vy)
-  ((x + new_vx, y + new_vy), (new_vx, new_vy), max(0, fuel - spent), result)
-step(game, _) = game
+  spent = (abs(side) + up * 2) * 0.0012
+  state = if y + 0.035 < ground(x) then Flying else verdict(x, vx, vy)
+  ((x + new_vx, y + new_vy), (new_vx, new_vy), max(0, fuel - spent), state)
+step(_, keys) if game.held(keys, game.space) = start
+step(over, _) = over
 
-bit(keys, n) = f64(keys >> n & 1)
-
-verdict(x, vx, vy) if abs(x - 0.75) < 0.06 and abs(vx) < 0.0012 and vy < 0.0022 = 1
-verdict(_, _, _) = 2
+verdict(x, vx, vy) if abs(x - 0.75) < 0.06 and abs(vx) < 0.0012 and vy < 0.0022 = Landed
+verdict(_, _, _) = Crashed
 
 # Rough ground, with a flat pad
 ground(x) if abs(x - 0.75) < 0.08 = 0.85
 ground(x) = 0.78 + noise.cloudy(x * 9, 4, 4) * 0.2
 
-export draw : (Game, f64, f64) -> (f64, f64, f64)
-draw(((x, y), _, fuel, done), px, py) =
-  if craft(px - x, py - y) then hull(done)
-  else if abs(abs(px - 0.75) - 0.075) < 0.003 and py > 0.8 and py < 0.85 then (0.95, 0.6, 0.2)
-  else if py > ground(px) then (0.55, 0.55, 0.52)
-  else if py < 0.03 and px < fuel then (0.4, 0.75, 0.5)
-  else if noise.random(i32(px * 200), i32(py * 200)) > 0.997 then (0.9, 0.9, 0.8)
-  else (0.04, 0.05, 0.09)
+draw!(((x, y), _, fuel, state)) =
+  canvas.clear!((0.04, 0.05, 0.09))
+  list.each!(list.range(0, 60), star!)
+  list.each!(list.range(0, 200), slice!)
+  canvas.box!(0.67, 0.845, 0.16, 0.008, (0.95, 0.6, 0.2))
+  canvas.box!(0.02, 0.02, fuel * 0.3, 0.015, (0.4, 0.75, 0.5))
+  craft!(x, y, hull(state))
+  message!(state)
 
-craft(dx, dy) =
-  body = dx * dx + (dy + 0.005) * (dy + 0.005) < 0.0004
-  legs = dy > 0 and dy < 0.035 and abs(abs(dx) - dy * 0.8) < 0.004
-  body or legs
+star!(n) = canvas.disc!(noise.random(n, 1), noise.random(n, 2) * 0.8, 0.0015, (0.9, 0.9, 0.8))
 
-hull(1) = (0.5, 0.95, 0.6)
-hull(2) = (0.95, 0.35, 0.3)
-hull(_) = (0.9, 0.9, 0.95)
+slice!(n) =
+  x = f64(n) / 200
+  canvas.box!(x, ground(x), 0.0055, 1, (0.55, 0.55, 0.52))
+
+craft!(x, y, colour) =
+  canvas.stroke!((x, y), (x - 0.028, y + 0.035), 0.005, colour)
+  canvas.stroke!((x, y), (x + 0.028, y + 0.035), 0.005, colour)
+  canvas.disc!(x, y - 0.005, 0.02, colour)
+
+hull(Flying) = (0.9, 0.9, 0.95)
+hull(Landed) = (0.5, 0.95, 0.6)
+hull(Crashed) = (0.95, 0.35, 0.3)
+
+message!(Flying) = ()
+message!(Landed) = banner!("A fine landing", (0.5, 0.95, 0.6))
+message!(Crashed) = banner!("That was too hard", (0.95, 0.5, 0.4))
+
+banner!(words, colour) =
+  canvas.write!(0.5, 0.4, 0.07, words, colour)
+  canvas.write!(0.5, 0.48, 0.04, "Space to start again", (0.8, 0.8, 0.8))

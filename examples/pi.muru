@@ -1,5 +1,5 @@
 # Throw darts at a square. The share that lands inside the circle is pi / 4.
-import noise from "noise.wasm"
+import "noise.muru"
 
 main = estimate(1000000)
 

@@ -29,6 +29,7 @@ const OPERATORS: &[(&str, u8)] = &[
     ("<<", 9),
     (">>", 9),
     (">>>", 9),
+    ("++", 10),
     ("+", 10),
     ("-", 10),
     ("*", 11),
@@ -142,7 +143,7 @@ impl Parser {
             Tok::Name(n) => format!("`{n}`"),
             Tok::Word(w) | Tok::Sym(w) => format!("`{w}`"),
             Tok::Int { .. } | Tok::Float(_) => "a number".into(),
-            Tok::Text(_) => "quoted text".into(),
+            Tok::Text(_) | Tok::Char(_) => "quoted text".into(),
         }
     }
 
@@ -173,7 +174,7 @@ impl Parser {
     }
 
     fn end_of_line(&self) -> Res<()> {
-        if *self.peek() == Tok::End || self.open > 0 && (self.is(")") || self.is(",")) {
+        if *self.peek() == Tok::End || self.open > 0 && (self.is(")") || self.is("]") || self.is(",")) {
             return Ok(());
         }
         let d = Diag::error(self.here(), format!("didn't expect {} here", self.describe()));
@@ -196,25 +197,25 @@ impl Parser {
         self.bump();
         match &first.tok {
             Tok::Word("import") => {
-                let (name, _) = self.name("a name for the module")?;
-                if *self.peek() != Tok::Name("from".into()) {
-                    return self.expected("`from`");
-                }
-                self.bump();
-                match self.peek().clone() {
-                    Tok::Text(file) => {
-                        let span = self.bump();
-                        program.imports.push(Import { name, file, span });
-                    }
-                    _ => return self.expected("a file name in quotes"),
-                }
+                program.imports.push(self.import()?);
                 self.end_of_line()
             }
             Tok::Word("type") => {
-                let (name, span) = self.name("a name for the type")?;
-                self.expect("=")?;
-                let ty = self.type_expr()?;
-                program.types.push(TypeDecl { name, span, ty });
+                program.types.push(self.type_decl()?);
+                self.end_of_line()
+            }
+            Tok::Word("host") => {
+                let (name, span) = self.name("a name for the host's function")?;
+                self.expect(":")?;
+                let sig = self.signature()?;
+                if *self.peek() != Tok::Name("from".into()) {
+                    let d = Diag::error(self.here(), format!("expected `from`, found {}", self.describe()));
+                    return Err(d.help(format!("say where it comes from: `host {name} : ... from \"module\"`")));
+                }
+                self.bump();
+                let (module, _) = self.quoted("the host's module in quotes")?;
+                let field = name.trim_end_matches('!').to_string();
+                program.hosts.push(HostDecl { name, span, sig, module, field });
                 self.end_of_line()
             }
             Tok::Word("export") => {
@@ -248,6 +249,101 @@ impl Parser {
         }
     }
 
+    /// `std/math`, `"file" as name` or `"file"`
+    fn import(&mut self) -> Res<Import> {
+        let start = self.here();
+        if let Tok::Name(first) = self.peek().clone() {
+            self.bump();
+            if self.eat("/") {
+                let (name, end) = self.name("the name of a library")?;
+                return Ok(Import { file: format!("{first}/{name}"), name, span: start.to(end) });
+            }
+            let d = Diag::error(start, "expected a library such as `std/math`, or a file in quotes");
+            return Err(match (self.peek().clone(), self.tokens.get(self.at + 1).map(|t| &t.tok)) {
+                (Tok::Name(from), Some(Tok::Text(file))) if from == "from" => {
+                    d.help(format!("write `import \"{}\" as {first}`", String::from_utf8_lossy(file)))
+                }
+                _ => d.help(format!("write `import std/{first}` or `import \"{first}.muru\"`")),
+            });
+        }
+        let (file, span) = self.quoted("a library such as `std/math`, or a file in quotes")?;
+        if *self.peek() == Tok::Name("as".into()) {
+            self.bump();
+            let (name, end) = self.name("a name for the module")?;
+            return Ok(Import { name, file, span: span.to(end) });
+        }
+        let stem = file.rsplit('/').next().unwrap().split('.').next().unwrap();
+        let plain = stem.starts_with(|c: char| c.is_ascii_lowercase())
+            && stem.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+        if !plain {
+            return Err(Diag::error(span, "this file's name can't be used in a program")
+                .help(format!("give it another: `import \"{file}\" as name`")));
+        }
+        Ok(Import { name: stem.to_string(), file, span })
+    }
+
+    fn quoted(&mut self, what: &str) -> Res<(String, Span)> {
+        match self.peek().clone() {
+            Tok::Text(t) => {
+                let span = self.bump();
+                String::from_utf8(t).map(|t| (t, span)).map_err(|_| Diag::error(span, "this isn't valid UTF-8"))
+            }
+            _ => self.expected(what),
+        }
+    }
+
+    fn type_decl(&mut self) -> Res<TypeDecl> {
+        let (name, span) = self.name("a name for the type")?;
+        let mut params = Vec::new();
+        if self.eat("(") {
+            loop {
+                let (p, at) = self.name("a letter for a type")?;
+                let &[letter @ b'a'..=b'z'] = p.as_bytes() else {
+                    return Err(Diag::error(at, "a type's parameters are single small letters, such as `a`"));
+                };
+                if params.contains(&letter) {
+                    return Err(Diag::error(at, format!("`{p}` is already a parameter")));
+                }
+                params.push(letter);
+                if !self.eat(",") {
+                    break;
+                }
+            }
+            self.expect(")")?;
+        }
+        self.expect("=")?;
+        // The cases may be written one per line, indented below.
+        let outer = std::mem::replace(&mut self.margin, 1);
+        let next = self.tokens.get(self.at + 1).map(|t| &t.tok);
+        let body = match self.peek() {
+            Tok::Name(n) if capital(n) && next != Some(&Tok::Sym(".")) => {
+                let mut cases = Vec::new();
+                loop {
+                    let (name, span) = self.name("the name of a case")?;
+                    if !capital(&name) {
+                        return Err(Diag::error(span, "the name of a case starts with a capital letter"));
+                    }
+                    let mut fields = Vec::new();
+                    if self.eat("(") {
+                        fields.push(self.type_expr()?);
+                        while self.eat(",") {
+                            fields.push(self.type_expr()?);
+                        }
+                        self.expect(")")?;
+                    }
+                    cases.push(CaseDecl { name, span, fields });
+                    if !self.eat("|") {
+                        break;
+                    }
+                }
+                TypeBody::Cases(cases)
+            }
+            _ => TypeBody::Alias(self.type_expr()?),
+        };
+        self.margin = outer;
+        Ok(TypeDecl { name, span, params, body })
+    }
+
     fn sig_decl(&mut self, program: &mut Program, name: String, span: Span, exported: bool) -> Res<()> {
         self.expect(":")?;
         let sig = self.signature()?;
@@ -256,28 +352,52 @@ impl Parser {
     }
 
     fn signature(&mut self) -> Res<Signature> {
-        let first = self.type_expr()?;
+        let first = self.type_atom()?;
+        if self.is("->!") {
+            return Err(Diag::error(self.here(), "a signature is written with `->`")
+                .help("the `!` at the end of the function's name already says that it does something"));
+        }
         if !self.eat("->") {
-            return Ok(Signature { params: None, result: first });
+            return Ok(Signature { params: None, result: first, effect: false });
         }
         let params = match first {
             TypeExpr::Tuple(parts) => parts,
             one => vec![one],
         };
-        let result = self.type_expr()?;
-        if self.is("->") {
-            return Err(Diag::error(self.here(), "a signature has only one `->`")
-                .help("write two arguments as `(i32, i32) -> i32`"));
+        let result = self.type_atom()?;
+        if self.is("->") || self.is("->!") {
+            return Err(Diag::error(self.here(), "a signature has only one `->`").help(
+                "write two arguments as `(i32, i32) -> i32`, and a function as an argument as `(i32 -> i32) -> i32`",
+            ));
         }
-        Ok(Signature { params: Some(params), result })
+        Ok(Signature { params: Some(params), result, effect: false })
     }
 
+    /// A type, or the type of a function.
     fn type_expr(&mut self) -> Res<TypeExpr> {
+        let first = self.type_atom()?;
+        let effect = self.is("->!");
+        if !effect && !self.is("->") {
+            return Ok(first);
+        }
+        self.bump();
+        let params = match first {
+            TypeExpr::Tuple(parts) => parts,
+            one => vec![one],
+        };
+        let result = self.type_atom()?;
+        Ok(TypeExpr::Fn(Box::new(Signature { params: Some(params), result, effect })))
+    }
+
+    fn type_atom(&mut self) -> Res<TypeExpr> {
         self.deeper()?;
         let ty = if self.eat("(") {
-            let mut parts = vec![self.type_expr()?];
-            while self.eat(",") {
+            let mut parts = Vec::new();
+            if !self.is(")") {
                 parts.push(self.type_expr()?);
+                while self.eat(",") {
+                    parts.push(self.type_expr()?);
+                }
             }
             self.expect(")")?;
             // `((f64, f64))` is kept as a tuple holding one tuple: one argument that is a pair.
@@ -286,9 +406,27 @@ impl Parser {
             } else {
                 TypeExpr::Tuple(parts)
             }
+        } else if self.eat("[") {
+            let item = self.type_expr()?;
+            self.expect("]")?;
+            TypeExpr::List(Box::new(item))
         } else {
-            let (name, span) = self.name("a type")?;
-            TypeExpr::Name(name, span)
+            let (mut name, mut span) = self.name("a type")?;
+            let mut module = None;
+            if self.eat(".") {
+                let (inner, end) = self.name("a type of the module")?;
+                module = Some(std::mem::replace(&mut name, inner));
+                span = span.to(end);
+            }
+            let mut args = Vec::new();
+            if self.eat("(") {
+                args.push(self.type_expr()?);
+                while self.eat(",") {
+                    args.push(self.type_expr()?);
+                }
+                self.expect(")")?;
+            }
+            TypeExpr::Name { module, name, args, span }
         };
         self.depth -= 1;
         Ok(ty)
@@ -306,7 +444,7 @@ impl Parser {
         let open = self.expect("(")?;
         if self.is(")") {
             return Err(Diag::error(open.to(self.raw().span), "a function without parameters is a constant")
-                .help("leave out the parentheses: `name = ...`"));
+                .help("leave out the parentheses: `name = ...`, or `name! = ...` for one that does something"));
         }
         let mut params = vec![self.pattern()?];
         while self.eat(",") {
@@ -335,7 +473,54 @@ impl Parser {
         let start = self.here();
         let kind = match self.peek().clone() {
             Tok::Name(n) if n == "_" => PatternKind::Any,
-            Tok::Name(n) => PatternKind::Name(n),
+            Tok::Name(first) => {
+                let dotted = matches!(self.tokens.get(self.at + 1), Some(t) if t.tok == Tok::Sym("."));
+                if !dotted && !capital(&first) {
+                    self.bump();
+                    return Ok(Pattern { kind: PatternKind::Name(first), span: start });
+                }
+                self.bump();
+                let (module, name) =
+                    if self.eat(".") { (Some(first), self.name("the name of a case")?.0) } else { (None, first) };
+                let args = if self.is("(") && !self.raw().first { self.params()? } else { Vec::new() };
+                return Ok(Pattern { kind: PatternKind::Case { module, name, args }, span: start.to(self.previous()) });
+            }
+            Tok::Text(text) => {
+                let end = self.bump();
+                if !self.eat("++") {
+                    return Ok(Pattern { kind: PatternKind::Text(text), span: end });
+                }
+                let rest = self.rest("a name for what follows the text")?;
+                return Ok(Pattern {
+                    kind: PatternKind::Prefix(text, Box::new(rest)),
+                    span: start.to(self.previous()),
+                });
+            }
+            Tok::Char(c) => PatternKind::Number(Number::Int { value: c as i128, bits: false }),
+            Tok::Sym("[") => {
+                self.bump();
+                let (mut items, mut rest) = (Vec::new(), None);
+                while !self.is("]") {
+                    if self.eat("..") {
+                        rest = Some(Box::new(if self.is("]") {
+                            Pattern { kind: PatternKind::Any, span: self.previous() }
+                        } else {
+                            self.rest("a name for the rest of the list")?
+                        }));
+                        if !self.is("]") {
+                            return Err(Diag::error(self.here(), "`..` has to come last")
+                                .help("patterns look at the start of a list: `[first, ..rest]`"));
+                        }
+                        break;
+                    }
+                    items.push(self.pattern()?);
+                    if !self.eat(",") {
+                        break;
+                    }
+                }
+                let end = self.expect("]")?;
+                return Ok(Pattern { kind: PatternKind::List(items, rest), span: start.to(end) });
+            }
             Tok::Word("true") => PatternKind::Bool(true),
             Tok::Word("false") => PatternKind::Bool(false),
             Tok::Int { value, bits } => PatternKind::Number(Number::Int { value: value as i128, bits }),
@@ -350,6 +535,10 @@ impl Parser {
             }
             Tok::Sym("(") => {
                 self.bump();
+                if self.is(")") {
+                    let end = self.bump();
+                    return Ok(Pattern { kind: PatternKind::Tuple(vec![]), span: start.to(end) });
+                }
                 let mut parts = vec![self.pattern()?];
                 while self.eat(",") {
                     parts.push(self.pattern()?);
@@ -367,6 +556,13 @@ impl Parser {
         };
         let end = self.bump();
         Ok(Pattern { kind, span: start.to(end) })
+    }
+
+    /// A name or `_`.
+    fn rest(&mut self, what: &str) -> Res<Pattern> {
+        let (name, span) = self.name(what)?;
+        let kind = if name == "_" { PatternKind::Any } else { PatternKind::Name(name) };
+        Ok(Pattern { kind, span })
     }
 
     /// What follows `=`, `then`, `else` or `->`: an expression on this line, or an indented block below.
@@ -390,7 +586,7 @@ impl Parser {
                 self.expect("=")?;
                 let value = self.block()?;
                 self.end_of_line()?;
-                bindings.push((pattern, value));
+                bindings.push((Some(pattern), value));
                 if self.raw().first && self.raw().col == col {
                     continue;
                 }
@@ -399,8 +595,9 @@ impl Parser {
             }
             let value = self.expr_from_line_start(col)?;
             if self.raw().first && self.raw().col == col && !matches!(self.raw().tok, Tok::Word("then" | "else")) {
-                return Err(Diag::error(value.span, "this value isn't used")
-                    .help("only the last line of a block is its value; name this one with `name = ...`"));
+                self.end_of_line()?;
+                bindings.push((None, value));
+                continue;
             }
             break value;
         };
@@ -409,7 +606,7 @@ impl Parser {
             && self.raw().col > outer.max(1)
             && self.raw().col < col
             && self.raw().tok != Tok::End
-            && !matches!(self.raw().tok, Tok::Word("then" | "else") | Tok::Sym(")" | ","))
+            && !matches!(self.raw().tok, Tok::Word("then" | "else") | Tok::Sym(")" | "]" | ","))
         {
             return Err(Diag::error(self.raw().span, "this line's indentation doesn't match any block above"));
         }
@@ -422,28 +619,40 @@ impl Parser {
 
     /// Reads `pattern` if this line is `pattern = ...`.
     fn binding_start(&mut self) -> Option<Res<Pattern>> {
-        let mut i = self.at;
-        match &self.tokens[i].tok {
-            Tok::Name(_) => i += 1,
-            Tok::Sym("(") => {
-                let mut open = 0;
-                loop {
-                    match self.tokens[i].tok {
-                        Tok::Sym("(") => open += 1,
-                        Tok::Sym(")") => open -= 1,
-                        Tok::End => return None,
-                        _ => {}
-                    }
-                    i += 1;
-                    if open == 0 {
-                        break;
-                    }
+        let i = match &self.tokens[self.at].tok {
+            Tok::Name(n) => {
+                let mut i = self.at + 1;
+                if self.tokens[i].tok == Tok::Sym(".") && matches!(self.tokens[i + 1].tok, Tok::Name(_)) {
+                    i += 2;
                 }
+                let case = matches!(&self.tokens[i - 1].tok, Tok::Name(n) if capital(n));
+                if i > self.at + 1 && !case {
+                    return None;
+                }
+                if n != "_" && case && self.tokens[i].tok == Tok::Sym("(") { self.closing(i)? } else { i }
             }
+            Tok::Sym("(") => self.closing(self.at)?,
             _ => return None,
-        }
+        };
         let t = &self.tokens[i];
         (t.tok == Tok::Sym("=") && !t.first).then(|| self.pattern())
+    }
+
+    /// Where the bracket at `i` is closed: the token after it.
+    fn closing(&self, mut i: usize) -> Option<usize> {
+        let mut open = 0;
+        loop {
+            match self.tokens[i].tok {
+                Tok::Sym("(" | "[") => open += 1,
+                Tok::Sym(")" | "]") => open -= 1,
+                Tok::End => return None,
+                _ => {}
+            }
+            i += 1;
+            if open == 0 {
+                return Some(i);
+            }
+        }
     }
 
     /// An expression whose first token sits at the block's margin.
@@ -457,7 +666,34 @@ impl Parser {
     }
 
     fn expr(&mut self) -> Res<Expr> {
-        self.binary(0)
+        let after = match self.peek() {
+            Tok::Name(_) => Some(self.at + 1),
+            Tok::Sym("(") => self.closing(self.at),
+            _ => None,
+        };
+        if !after.is_some_and(|i| self.tokens[i].tok == Tok::Sym("=>")) {
+            return self.binary(0);
+        }
+        self.deeper()?;
+        let start = self.here();
+        let params = if self.eat("(") {
+            let mut params = Vec::new();
+            if !self.is(")") {
+                params.push(self.pattern()?);
+                while self.eat(",") {
+                    params.push(self.pattern()?);
+                }
+            }
+            self.expect(")")?;
+            params
+        } else {
+            vec![self.pattern()?]
+        };
+        self.expect("=>")?;
+        let body = self.block()?;
+        self.depth -= 1;
+        let span = start.to(body.span);
+        Ok(Expr { kind: ExprKind::Lambda(params, Box::new(body)), span })
     }
 
     fn binary(&mut self, min: u8) -> Res<Expr> {
@@ -520,7 +756,19 @@ impl Parser {
             };
             return Ok(Expr { kind, span });
         }
-        self.atom()
+        let mut e = self.atom()?;
+        while self.is("[") && !self.raw().first {
+            self.bump();
+            let outer = std::mem::replace(&mut self.margin, 1);
+            self.open += 1;
+            let index = self.expr()?;
+            self.open -= 1;
+            let end = self.expect("]")?;
+            self.margin = outer;
+            let span = start.to(end);
+            e = Expr { kind: ExprKind::Index(Box::new(e), Box::new(index)), span };
+        }
+        Ok(e)
     }
 
     fn atom(&mut self) -> Res<Expr> {
@@ -534,6 +782,15 @@ impl Parser {
                 self.bump();
                 ExprKind::Number(Number::Float(v))
             }
+            Tok::Text(t) => {
+                self.bump();
+                ExprKind::Text(t)
+            }
+            Tok::Char(c) => {
+                self.bump();
+                ExprKind::Number(Number::Int { value: c as i128, bits: false })
+            }
+            Tok::Sym("[") => ExprKind::List(self.items("[", "]")?),
             Tok::Word(w @ ("true" | "false")) => {
                 self.bump();
                 ExprKind::Bool(w == "true")
@@ -548,6 +805,10 @@ impl Parser {
                 let (module, name) =
                     if self.eat(".") { (Some(first), self.name("the name of an export")?.0) } else { (None, first) };
                 let name_span = start.to(self.previous());
+                if capital(&name) {
+                    let args = if self.is("(") && !self.raw().first { self.args()? } else { Vec::new() };
+                    return Ok(Expr { kind: ExprKind::Case { module, name, args }, span: start.to(self.previous()) });
+                }
                 if self.is("(") && !self.raw().first {
                     let args = self.args()?;
                     ExprKind::Call { module, name, name_span, args }
@@ -558,7 +819,6 @@ impl Parser {
             Tok::Sym("(") => {
                 let mut items = self.args()?;
                 match items.len() {
-                    0 => return Err(Diag::error(start.to(self.previous()), "there is nothing in these parentheses")),
                     1 => {
                         let mut e = items.remove(0);
                         e.span = start.to(self.previous());
@@ -574,11 +834,15 @@ impl Parser {
 
     /// `(a, b, ...)`. Layout doesn't matter inside, except that the first column still starts a new declaration.
     fn args(&mut self) -> Res<Vec<Expr>> {
-        let open = self.expect("(")?;
+        self.items("(", ")")
+    }
+
+    fn items(&mut self, opening: &str, closing: &str) -> Res<Vec<Expr>> {
+        let open = self.expect(opening)?;
         let outer = std::mem::replace(&mut self.margin, 1);
         self.open += 1;
         let mut items = Vec::new();
-        if !self.is(")") {
+        if !self.is(closing) {
             loop {
                 items.push(self.expr()?);
                 if !self.eat(",") {
@@ -586,12 +850,16 @@ impl Parser {
                 }
             }
         }
-        if !self.is(")") {
+        if !self.is(closing) {
             if *self.peek() == Tok::End {
-                return Err(Diag::error(open, "this parenthesis is never closed"));
+                let what = if opening == "(" { "parenthesis" } else { "bracket" };
+                return Err(Diag::error(open, format!("this {what} is never closed")));
             }
             self.open = 0;
-            return self.end_of_line().map(|_| items);
+            return match self.end_of_line() {
+                Ok(()) => self.expected(&format!("`{closing}`")),
+                Err(d) => Err(d),
+            };
         }
         self.bump();
         self.open -= 1;
@@ -628,14 +896,16 @@ impl Parser {
     fn match_expr(&mut self) -> Res<Expr> {
         self.deeper()?;
         let start = self.bump();
+        // The value ends with its line, so that a case can start with `-1` or `(`.
+        let outer = std::mem::replace(&mut self.margin, usize::MAX);
         let value = self.expr()?;
+        self.margin = outer;
         let t = self.raw();
         if !t.first || t.col <= self.margin {
             return Err(Diag::error(self.here(), "expected the cases of this `match`, indented below it")
                 .help("each case is a line such as `0 -> 1`"));
         }
         let col = t.col;
-        let outer = self.margin;
         let mut cases = Vec::new();
         while self.raw().first && self.raw().col == col {
             self.margin = col - 1;
@@ -652,4 +922,9 @@ impl Parser {
         let span = start.to(self.previous());
         Ok(Expr { kind: ExprKind::Match(Box::new(value), cases), span })
     }
+}
+
+/// Cases of types start with a capital letter, and nothing else does.
+fn capital(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_uppercase())
 }

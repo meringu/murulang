@@ -143,6 +143,12 @@ fn reading_and_effects_stay_in_order() {
         "abc",
         "abcabc",
     );
+    prints_with(
+        "import std/io\nmain! =\n  first = io.read_at_most!(io.stdin, 2)\n  match (first, io.read_all!(io.stdin))\n    (Ok(a), Ok(b)) -> io.print!(b ++ \"-\" ++ a)\n    _ -> ()",
+        &[],
+        "abcde",
+        "cde-ab",
+    );
     prints(
         "import std/io\nmain! =\n  a = say!(1)\n  _ = say!(2)\n  b = say!(3)\n  if b * 0 + say!(4) * 0 == 0 then io.print!(\"!\") else ()\n  _ = a\n  ()\nsay!(n) =\n  io.print!(byte('0' + n))\n  n",
         "1234!",

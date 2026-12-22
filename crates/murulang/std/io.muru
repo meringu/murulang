@@ -42,6 +42,10 @@ write!(Stream(fd), text) = wasi.write!(fd, text)
 export read! : Stream -> Result(bytes)
 read!(Stream(fd)) = wasi.read!(fd, 65536)
 
+# The next bytes, at most `n`. What comes after them stays there for the next one who reads.
+export read_at_most! : (Stream, i32) -> Result(bytes)
+read_at_most!(Stream(fd), n) = wasi.read!(fd, max(n, 1))
+
 # Everything that is left
 export read_all! : Stream -> Result(bytes)
 read_all!(stream) = read_rest!(stream, "")

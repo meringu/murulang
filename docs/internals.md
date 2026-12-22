@@ -6,7 +6,8 @@ a WebAssembly module.
 ## From text to WebAssembly
 
 1. **Parse.** The lexer turns indentation into blocks, and the parser builds a tree of equations.
-2. **Load.** Imported files and libraries go through steps 1 and 3 first.
+2. **Load.** Imported files and libraries go through steps 1 and 3 first. When building a program, the functions of a
+   library that nothing in the program names are dropped before this.
 3. **Check.** Type inference gives every expression one type, and makes sure that only functions with a `!` have effects.
    A second check proves that the equations of each function cover every argument, and names a missing case if they
    don't.

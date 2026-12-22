@@ -6,7 +6,7 @@ use crate::diag::Diag;
 use crate::lower::{INTERNAL, flatten};
 use crate::types::{FnTy, Ty};
 use crate::{parser, std_modules, wasm};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub type Files<'f> = &'f dyn Fn(&str) -> Option<Vec<u8>>;
 
@@ -18,14 +18,43 @@ pub struct Loader<'f> {
     /// Those being read, to notice files that import each other.
     open: Vec<String>,
     pub sources: HashMap<String, String>,
+    /// If set, the functions of libraries with other names are left out.
+    wanted: Option<HashSet<&'static str>>,
 }
 
 impl<'f> Loader<'f> {
     pub fn new(files: Files<'f>) -> Self {
-        let mut l =
-            Loader { files, world: World::default(), done: HashMap::new(), open: Vec::new(), sources: HashMap::new() };
+        let mut l = Loader {
+            files,
+            world: World::default(),
+            done: HashMap::new(),
+            open: Vec::new(),
+            sources: HashMap::new(),
+            wanted: None,
+        };
         l.source("std/prelude", std_modules::PRELUDE.into()).unwrap_or_else(|e| panic!("{e}"));
         l
+    }
+
+    /// Leaves out what the program and the files that it imports don't mention of the libraries, which takes less time than
+    /// checking it.
+    pub fn trim(&mut self, program: &str) {
+        let mut files = vec![(String::new(), program.to_string())];
+        let mut at = 0;
+        while at < files.len() {
+            let (from, source) = files[at].clone();
+            for line in source.lines().filter(|l| l.starts_with("import \"")) {
+                let path = beside(&from, line["import \"".len()..].split('"').next().unwrap_or(""));
+                if files.iter().all(|f| f.0 != path)
+                    && let Some(text) = (self.files)(&path).and_then(|b| String::from_utf8(b).ok())
+                {
+                    files.push((path, text));
+                }
+            }
+            at += 1;
+        }
+        let sources: Vec<&str> = files.iter().map(|f| f.1.as_str()).collect();
+        self.wanted = Some(std_modules::wanted(&sources));
     }
 
     /// The modules a program imports, by the names it gives them. Those that fail are left out.
@@ -76,7 +105,11 @@ impl<'f> Loader<'f> {
             false => std_modules::source(&path),
         };
         if let Some(source) = library {
-            return self.source(&path, source.into());
+            let source = match &self.wanted {
+                Some(wanted) => std_modules::only(source, wanted),
+                None => source.into(),
+            };
+            return self.source(&path, source);
         }
         let bytes = if path.starts_with("std/") { None } else { (self.files)(&path) };
         let bytes = bytes.ok_or_else(String::new)?;

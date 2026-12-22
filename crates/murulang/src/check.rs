@@ -580,7 +580,8 @@ fn check_program<'a>(program: &'a Program, c: &mut Checker<'a>) -> Result<(usize
         }
     }
     errors.append(&mut c.errors);
-    if !fns.iter().any(|f| f.1) && errors.is_empty() && program.types.is_empty() {
+    let library = c.module.file.starts_with("std/");
+    if !library && !fns.iter().any(|f| f.1) && errors.is_empty() && program.types.is_empty() {
         let d = match groups.first() {
             Some(g) => Diag::error(g.equations[0].span, "nothing in this file is exported"),
             None => Diag::error(Span::default(), "this file has no functions"),

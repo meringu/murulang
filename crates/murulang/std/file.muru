@@ -3,7 +3,12 @@
 import std/io
 import std/wasi
 
-type Kind = File | Folder | Other
+# A `Link` is a symbolic one: another path, which is used in its place.
+type Kind = File | Folder | Link | Other
+
+# `modified` is when the contents last changed, in nanoseconds since the start of 1970, as from `time.now!`. A file can
+# have several names, and `names` is how many. Two paths with the same `id` are the same file.
+type Info = Info(kind : Kind, size : i64, modified : i64, names : i64, id : (i64, i64))
 
 # The whole file
 export read! : bytes -> Result(bytes)
@@ -46,19 +51,32 @@ open_end!(path) = stream_of(wasi.open!(path, 1, true))
 kind : i32 -> Kind
 kind(3) = Folder
 kind(4) = File
+kind(7) = Link
 kind(_) = Other
 
 # What is at a path, and its size in bytes
 export stat! : bytes -> Result((Kind, i64))
 stat!(path) =
-  match wasi.stat!(path)
-    Ok((what, size, _)) -> Ok((kind(what), size))
+  match info!(path)
+    Ok(i) -> Ok((i.kind, i.size))
     Error(why) -> Error(why)
+
+# All that is known about what is at a path
+export info! : bytes -> Result(Info)
+info!(path) = known(wasi.stat!(path, 1))
+
+# The same, but for a symbolic link about the link itself
+export link_info! : bytes -> Result(Info)
+link_info!(path) = known(wasi.stat!(path, 0))
+
+known : Result((i32, i64, i64, i64, (i64, i64))) -> Result(Info)
+known(Error(why)) = Error(why)
+known(Ok((what, size, modified, names, id))) = Ok(Info(kind(what), size, modified, names, id))
 
 # Whether there is a file or folder with this name
 export exists! : bytes -> bool
 exists!(path) =
-  match wasi.stat!(path)
+  match wasi.stat!(path, 1)
     Ok(_) -> true
     Error(_) -> false
 
@@ -97,9 +115,30 @@ remove!(path) = wasi.remove!(path)
 export remove_folder! : bytes -> Result(())
 remove_folder!(path) = wasi.remove_folder!(path)
 
-# Gives a file or folder another path
+# Gives a file or folder another path. A file that is there already is replaced, without a moment when there is none.
 export rename! : (bytes, bytes) -> Result(())
 rename!(from, to) = wasi.rename!(from, to)
+
+# The problem that `rename!` and `add_name!` have when the two paths are in different file systems
+export other_system : bytes
+other_system = wasi.other_system
+
+# Makes a symbolic link at `path` that leads to `target`. If `target` doesn't start with `/`, it is looked for from the
+# folder of the link.
+export make_link! : (bytes, bytes) -> Result(())
+make_link!(path, target) = wasi.make_link!(path, target)
+
+# Where a symbolic link leads
+export read_link! : bytes -> Result(bytes)
+read_link!(path) = wasi.read_link!(path)
+
+# Gives a file a second name. It goes when all its names are removed.
+export add_name! : (bytes, bytes) -> Result(())
+add_name!(path, new) = wasi.add_name!(path, new)
+
+# Changes when a file says that it was modified
+export set_time! : (bytes, i64) -> Result(())
+set_time!(path, time) = wasi.set_time!(path, time)
 
 # A path to `name` inside a folder
 export inside : (bytes, bytes) -> bytes

@@ -17,11 +17,16 @@ stdout = Stream(1)
 export stderr : Stream
 stderr = Stream(2)
 
-# Writes text to the output, as it is: end it with `\n` for a whole line
+# Writes text to the output, as it is: end it with `\n` for a whole line. If it can't be written, the program ends: with
+# status 1 and a message if the disk is full, and quietly if the pipe after it is closed, as in `yes | head`.
 export print! : bytes -> ()
 print!(text) =
-  _ = write!(stdout, text)
-  ()
+  match write!(stdout, text)
+    Ok(_) -> ()
+    Error(why) if why == wasi.broken -> wasi.exit!(0)
+    Error(why) ->
+      warn!("The output can't be written: " ++ why)
+      wasi.exit!(1)
 
 # Writes a line about something that went wrong
 export warn! : bytes -> ()
@@ -47,6 +52,25 @@ read_rest!(stream, before) =
     Ok("") -> Ok(before)
     Ok(more) -> read_rest!(stream, before ++ more)
     Error(why) -> Error(why)
+
+# Waits until everything written to a file so far would survive a power failure
+export sync! : Stream -> Result(())
+sync!(Stream(fd)) = wasi.sync!(fd)
+
+# Goes to a place in a file, counted in bytes from its start. Reading and writing go on from there.
+export seek! : (Stream, i64) -> Result(())
+seek!(Stream(fd), place) =
+  match wasi.seek!(fd, place, 0)
+    Ok(_) -> Ok(())
+    Error(why) -> Error(why)
+
+# The place in a file where reading and writing go on
+export place! : Stream -> Result(i64)
+place!(Stream(fd)) = wasi.seek!(fd, 0, 1)
+
+# Makes a file shorter, or longer with zeros at its end
+export set_size! : (Stream, i64) -> Result(())
+set_size!(Stream(fd), size) = wasi.set_size!(fd, size)
 
 # Closes a stream that was opened
 export close! : Stream -> ()

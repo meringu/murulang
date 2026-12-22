@@ -24,6 +24,13 @@ host path_create_directory! : (i32, bytes) -> i32 from "wasi_snapshot_preview1"
 host path_remove_directory! : (i32, bytes) -> i32 from "wasi_snapshot_preview1"
 host path_unlink_file! : (i32, bytes) -> i32 from "wasi_snapshot_preview1"
 host path_rename! : (i32, bytes, i32, bytes) -> i32 from "wasi_snapshot_preview1"
+host path_readlink! : (i32, bytes, i32, i32, i32) -> i32 from "wasi_snapshot_preview1"
+host path_symlink! : (bytes, i32, bytes) -> i32 from "wasi_snapshot_preview1"
+host path_link! : (i32, i32, bytes, i32, bytes) -> i32 from "wasi_snapshot_preview1"
+host path_filestat_set_times! : (i32, i32, bytes, i64, i64, i32) -> i32 from "wasi_snapshot_preview1"
+host fd_sync! : i32 -> i32 from "wasi_snapshot_preview1"
+host fd_seek! : (i32, i64, i32, i32) -> i32 from "wasi_snapshot_preview1"
+host fd_filestat_set_size! : (i32, i64) -> i32 from "wasi_snapshot_preview1"
 host args_sizes_get! : (i32, i32) -> i32 from "wasi_snapshot_preview1"
 host args_get! : (i32, i32) -> i32 from "wasi_snapshot_preview1"
 host environ_sizes_get! : (i32, i32) -> i32 from "wasi_snapshot_preview1"
@@ -39,17 +46,31 @@ message(code) =
   match code
     2 | 76 -> "Permission denied"
     8 -> "Bad file descriptor"
+    10 -> "Device or resource busy"
+    19 -> "Disk quota exceeded"
     20 -> "File exists"
     28 -> "Invalid argument"
     31 -> "Is a directory"
+    32 -> "Too many levels of symbolic links"
     44 -> "No such file or directory"
     51 -> "No space left on device"
     52 -> "Not supported"
     54 -> "Not a directory"
     55 -> "Directory not empty"
     63 -> "Operation not permitted"
-    64 -> "Broken pipe"
+    64 -> broken
+    69 -> "Read-only file system"
+    72 -> "Stale file handle"
+    75 -> other_system
     _ -> "Input/output error"
+
+# Nobody reads the output any more.
+export broken : bytes
+broken = "Broken pipe"
+
+# Files can't be moved or have second names there.
+export other_system : bytes
+other_system = "Cross-device link"
 
 done : i32 -> Result(())
 done(0) = Ok(())
@@ -202,14 +223,17 @@ open!(path, create, append) =
       code = path_open!(folder, 1, rest, create, rights, rights, i32(append), scratch)
       if code == 0 then Ok(load!(scratch)) else Error(message(code))
 
-# What it is (3 for a folder, 4 for a file), its size, and when it last changed
-export stat! : bytes -> Result((i32, i64, i64))
-stat!(path) =
+# What it is (3 for a folder, 4 for a file, 7 for a link), its size, when it last changed, how many names it has, and two
+# numbers that tell it from all others. `follow` is 1 to look at what a link leads to.
+export stat! : (bytes, i32) -> Result((i32, i64, i64, i64, (i64, i64)))
+stat!(path, follow) =
   match locate!(path)
     None -> Error(missing)
     Some((folder, rest)) ->
-      match path_filestat_get!(folder, 1, rest, scratch)
-        0 -> Ok((load_byte!(scratch + 16), load64!(scratch + 32), load64!(scratch + 48)))
+      match path_filestat_get!(folder, follow, rest, scratch)
+        0 ->
+          id = (load64!(scratch), load64!(scratch + 8))
+          Ok((load_byte!(scratch + 16), load64!(scratch + 32), load64!(scratch + 48), load64!(scratch + 24), id))
         code -> Error(message(code))
 
 # The names in an open folder, and what each is
@@ -265,6 +289,48 @@ rename!(from, to) =
   match (locate!(from), locate!(to))
     (Some((a, x)), Some((b, y))) -> done(path_rename!(a, x, b, y))
     _ -> Error(missing)
+
+# What a symbolic link says
+export read_link! : bytes -> Result(bytes)
+read_link!(path) =
+  match locate!(path)
+    None -> Error(missing)
+    Some((folder, rest)) ->
+      size = 4096
+      block = alloc!(12 + size)
+      match path_readlink!(folder, rest, block + 12, size, scratch)
+        0 ->
+          n = load!(scratch)
+          store!(block + 8, n)
+          Ok(bytes!(block, block + 12, n))
+        code ->
+          free!(block)
+          Error(message(code))
+
+export make_link! : (bytes, bytes) -> Result(())
+make_link!(path, target) = change!(path, (folder, rest) => path_symlink!(target, folder, rest))
+
+export add_name! : (bytes, bytes) -> Result(())
+add_name!(path, new) =
+  match (locate!(path), locate!(new))
+    (Some((a, x)), Some((b, y))) -> done(path_link!(a, 0, x, b, y))
+    _ -> Error(missing)
+
+export set_time! : (bytes, i64) -> Result(())
+set_time!(path, time) = change!(path, (folder, rest) => path_filestat_set_times!(folder, 1, rest, time, time, 5))
+
+export sync! : i32 -> Result(())
+sync!(fd) = done(fd_sync!(fd))
+
+# `from` is 0 for the start, 1 for where it is, and 2 for the end. Gives the new place.
+export seek! : (i32, i64, i32) -> Result(i64)
+seek!(fd, distance, from) =
+  match fd_seek!(fd, distance, from, scratch)
+    0 -> Ok(load64!(scratch))
+    code -> Error(message(code))
+
+export set_size! : (i32, i64) -> Result(())
+set_size!(fd, size) = done(fd_filestat_set_size!(fd, size))
 
 # Clock 0 is the time of day, 1 only goes forward
 export clock! : i32 -> i64

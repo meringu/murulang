@@ -165,6 +165,50 @@ fn exit_codes_and_stops() {
 }
 
 #[test]
+fn links_and_places_in_files() {
+    let folder = std::env::temp_dir().join(format!("murulang-links-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let source = "import std/file\nimport std/io\nimport std/bytes
+main! =
+  say!(\"write\", file.write!(\"a\", \"0123456789\"))
+  say!(\"link\", file.make_link!(\"l\", \"a\"))
+  say!(\"name\", file.add_name!(\"a\", \"b\"))
+  say!(\"time\", file.set_time!(\"a\", 1500000000000000000))
+  match (file.read_link!(\"l\"), file.info!(\"l\"), file.link_info!(\"l\"), file.info!(\"b\"))
+    (Ok(to), Ok(a), Ok(l), Ok(b)) if a.kind == file.File and l.kind == file.Link and a.id == b.id and l.id != a.id ->
+      io.print!(to ++ \" \" ++ bytes.from_int(a.names) ++ \" \" ++ bytes.from_int(b.modified) ++ \"\\n\")
+    _ -> io.print!(\"no\\n\")
+  match file.open_end!(\"a\")
+    Ok(s) ->
+      say!(\"size\", io.set_size!(s, 4))
+      say!(\"sync\", io.sync!(s))
+      io.close!(s)
+    Error(why) -> io.print!(why)
+  match file.open!(\"b\")
+    Ok(s) ->
+      say!(\"seek\", io.seek!(s, 1))
+      match (io.read!(s), io.place!(s))
+        (Ok(t), Ok(n)) -> io.print!(t ++ \" \" ++ bytes.from_int(n) ++ \"\\n\")
+        _ -> io.print!(\"no\\n\")
+    Error(why) -> io.print!(why)
+  say!(\"not a link\", file.read_link!(\"a\"))
+say! : (bytes, Result(a)) -> ()
+say!(what, Ok(_)) = io.print!(what ++ \"\\n\")
+say!(what, Error(why)) = io.print!(what ++ \": \" ++ why ++ \"\\n\")
+";
+    let want =
+        "write\nlink\nname\ntime\na 2 1500000000000000000\nsize\nsync\nseek\n123 4\nnot a link: Invalid argument\n";
+    for optimise in [false, true] {
+        let got = Runner::new().command(&compile(source, optimise), &[], b"", &folder);
+        assert_eq!(got, Ran { code: 0, out: want.into(), err: String::new() });
+        for name in ["a", "b", "l"] {
+            std::fs::remove_file(folder.join(name)).unwrap();
+        }
+    }
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
 fn files() {
     let folder = std::env::temp_dir().join(format!("murulang-files-{}", std::process::id()));
     std::fs::create_dir_all(folder.join("open")).unwrap();

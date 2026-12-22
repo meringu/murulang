@@ -105,7 +105,9 @@ impl Parser {
                     Tok::Sym(s) | Tok::Word(s) => OPERATORS.iter().any(|(o, _)| o == s),
                     _ => false,
                 };
-            if !continues {
+            // No declaration starts with a closing bracket, so it can be in the first column.
+            let closes = self.open > 0 && self.margin == 1 && matches!(t.tok, Tok::Sym(")" | "]"));
+            if !continues && !closes {
                 return &Tok::End;
             }
         }
@@ -929,10 +931,11 @@ impl Parser {
     fn items(&mut self, opening: &str, closing: &str) -> Res<Vec<Expr>> {
         let (open, outer) = self.enter(opening)?;
         let mut items = Vec::new();
-        if !self.is(closing) {
+        // A comma may follow the last one.
+        while !self.is(closing) {
             items.push(self.expr()?);
-            while self.eat(",") {
-                items.push(self.expr()?);
+            if !self.eat(",") {
+                break;
             }
         }
         self.leave(closing, open, outer)?;

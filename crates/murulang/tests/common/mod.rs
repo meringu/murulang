@@ -16,6 +16,11 @@ impl Runner {
         Runner(Engine::new(&config).unwrap())
     }
 
+    /// Whether a host would load it
+    pub fn check(&self, out: &murulang::Output, name: &str) {
+        Module::validate(&self.0, &out.wasm).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+    }
+
     /// Calls an export and returns its results as text. NaN is always `NaN`, whatever its bits.
     pub fn call(&self, wasm: &[u8], name: &str, args: &[Val]) -> Outcome {
         let module = Module::new(&self.0, wasm).unwrap_or_else(|e| panic!("invalid module: {e:?}"));

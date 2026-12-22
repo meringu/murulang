@@ -244,6 +244,68 @@ next!(names, _) = names
   await until('it hears both', () => page.evaluate(() => /^40 ok\d+ArrowUp$/.test(window.printed)));
 });
 
+test('buttons, fields and boxes work', async (t) => {
+  const page = await open(t, '/#todo');
+  await compiled(page);
+  const field = page.getByLabel('Something else to do');
+  await field.click();
+  await page.keyboard.type('Kia ora, <b>Aroha</b>', { delay: 5 });
+  await page.keyboard.press('Enter');
+  await page.getByLabel('Kia ora, <b>Aroha</b>').waitFor();
+  assert.equal(await field.inputValue(), '');
+  // The focus stays while the elements above change.
+  await page.keyboard.type('Second');
+  await until('it has the text', async () => (await field.inputValue()) === 'Second');
+  await page.getByRole('button', { name: 'Add' }).click();
+  await see(page, '#page', '3 left');
+  await page.getByLabel('Second').check();
+  await see(page, '#page', '2 left');
+  await page.getByRole('button', { name: 'Remove what is done' }).click();
+  await until('two are left', async () => (await page.locator('#page input[type=checkbox]').count()) === 2);
+  assert.ok(await page.isHidden('#stage'));
+  await write(page, 'main = 1\n');
+  await until('it goes away', () => page.isHidden('#page'));
+});
+
+test('a page shows every element, and loads files', async (t) => {
+  const page = await open(t, '/#hello');
+  await compiled(page);
+  await write(page, `import std/browser
+import std/bytes
+
+main! =
+  browser.app!(["-", "a"], next!, page)
+  browser.load!("robots", "/examples.json")
+
+next! : ([bytes], browser.Event) -> [bytes]
+next!([_, b], browser.Loaded(_, Some(x))) = [bytes.from_int(i64(len(x))), b]
+next!([_, b], browser.Loaded(_, None)) = ["failed", b]
+next!([a, _], browser.Typed("letter", b)) = [a, b]
+next!([a, b], browser.Click(_)) =
+  browser.load!("nothing", "https://nothing.invalid/")
+  [a, b]
+next!(state, _) = state
+
+page : [bytes] -> [browser.Element]
+page(state) = [
+  browser.Text(state[0] ++ " bytes, " ++ state[1]),
+  browser.Link("good", "/learn.html"),
+  browser.Link("bad", "javascript:alert(1)"),
+  browser.Lines("long", "Long", "one\\ntwo"),
+  browser.Choice("letter", "Letter", ["a", "b"], state[1]),
+  browser.Row([browser.Button("x", "Fail")]),
+]
+`);
+  const size = (await (await fetch(`${url}/examples.json`)).arrayBuffer()).byteLength;
+  await see(page, '#page', `${size} bytes, a`);
+  await page.getByLabel('Letter').selectOption('b');
+  await see(page, '#page', `${size} bytes, b`);
+  // Lines gives back what it had, because the program ignores it.
+  await page.getByLabel('Long').fill('three');
+  await until('the old text', async () => (await page.getByLabel('Long').inputValue()) === 'one\ntwo');
+  assert.deepEqual(await page.locator('#page a').evaluateAll((all) => all.map((a) => a.getAttribute('href'))), [`${url}/learn.html`, null]);
+});
+
 test('sound plays, and changes while it plays', async (t) => {
   const page = await open(t, '/#melody');
   await compiled(page);

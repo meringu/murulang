@@ -358,9 +358,11 @@ impl<'a> Builder<'a> {
                 }
                 if let Source::Host { module, field } = &def.source {
                     let mut params = Vec::new();
-                    for p in ty.params.iter().flatten() {
+                    // Only what is declared as text goes as an address and a length. A value of any type goes whole.
+                    let declared = def.ty.params.iter().flatten();
+                    for (p, d) in ty.params.iter().flatten().zip(declared) {
                         match p {
-                            Ty::Bytes => params.extend([ValTy::I32; 2]),
+                            Ty::Bytes if *d == Ty::Bytes => params.extend([ValTy::I32; 2]),
                             Ty::Fn(_) => params.push(ValTy::I32),
                             p => params.extend(self.flatten(p)),
                         }

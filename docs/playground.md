@@ -6,11 +6,11 @@ sent to a server.
 | Your program has | You get |
 |---|---|
 | `main` | its value |
-| `main!` | what it does: text it prints, a picture, a sound, a game |
+| `main!` | what it does: text it prints, a page with buttons and fields, a picture, a sound, a game |
 | other exported functions | a form to call each with your own arguments |
 
-`main!` can use all of the [libraries](/libraries.html). `std/browser` has the functions for drawing, keys, the pointer and
-sound, and works the same on [your own page](/javascript.html#drawing-games-and-sound).
+`main!` can use all of the [libraries](/libraries.html). `std/browser` has the functions for text, buttons and fields,
+drawing, keys, the pointer and sound, and works the same on [your own page](/javascript.html#pages-drawing-games-and-sound).
 
 The examples here also import five files that aren't a part of Murulang. They are ordinary programs in Murulang. Open them
 in the example menu under "To import" to read them, and copy them to use them elsewhere.
@@ -178,6 +178,59 @@ The keys are `game.left`, `game.right`, `game.up`, `game.down` and `game.space`.
 touching the picture is the same as space. [Snake](/#snake) keeps its state in lists, and
 [Breakout](/#breakout) its bricks.
 
+## Buttons and fields
+
+`browser.app!` takes a first state and two functions: one that gives the next state for each event, and one that gives the
+elements that the page shows for a state. The page changes only where the elements are different.
+
+```muru
+import std/browser
+import std/bytes
+
+main! = browser.app!(0, next!, page)
+
+next!(count, browser.Click("more")) = count + 1
+next!(count, browser.Click("less")) = count - 1
+next!(count, _) = count
+
+page(count) = [
+  browser.Heading("Counter"),
+  browser.Text(bytes.from_int(count)),
+  browser.Row([browser.Button("less", "One less"), browser.Button("more", "One more")]),
+]
+```
+
+| Element | Shows | Events |
+|---|---|---|
+| `Heading(text)`, `Text(text)` | a heading, a paragraph | |
+| `Link(text, address)` | a link to a website or an e-mail address | |
+| `Button(name, text)` | a button | `Click(name)` |
+| `Field(name, label, value)` | a field for a line of text | `Typed(name, value)` after each change, `Entered(name)` for the Enter key |
+| `Lines(name, label, value)` | a field for several lines | `Typed(name, value)` |
+| `Checkbox(name, label, checked)` | a box to tick | `Checked(name, checked)` |
+| `Choice(name, label, options, chosen)` | a list to choose from | `Typed(name, option)` |
+| `Row(elements)` | elements beside each other | |
+
+A field shows the value that the program gives it. If the state doesn't change when somebody types, the field goes back to
+what it had. The [to-do list](/#todo) keeps its tasks in records.
+
+`browser.load!(name, address)` gets a file. The event `Loaded(name, contents)` follows, with `Some` of the bytes, or `None`
+if it didn't work. In the playground, a program can load files only from murulang.henare.dev. This one shows the size
+of the file with the examples:
+
+```muru
+import std/browser
+import std/bytes
+
+main! =
+  browser.app!("Loading", next!, words => [browser.Text(words)])
+  browser.load!("list", "/examples.json")
+
+next!(_, browser.Loaded(_, Some(file))) = bytes.from_int(i64(len(file))) ++ " bytes"
+next!(_, browser.Loaded(_, None)) = "It couldn't be loaded."
+next!(words, _) = words
+```
+
 ## Text
 
 What a program prints appears above its other results. Errors that it prints with `io.warn!` are red.
@@ -212,7 +265,7 @@ power(x, n) = x * power(x, n - 1)
 - Your program is saved in this browser, on this computer. Copy link makes an address with the whole program after the `#`.
   Browsers don't send that part to a server, and anyone who opens the link gets the program.
 - A module that you download runs on any page with `browser.js`.
-  [Using it from JavaScript](/javascript.html#drawing-games-and-sound) shows how.
+  [Using it from JavaScript](/javascript.html#pages-drawing-games-and-sound) shows how.
 
 ## Keys in the editor
 

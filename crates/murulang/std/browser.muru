@@ -1,19 +1,38 @@
-# A canvas on a web page, with keys, the pointer and sound. The page runs the program with `browser.js`. Positions and sizes
-# are in points of the canvas, from its left and top. Colours are (red, green, blue), each from 0 to 1.
+# For programs on a web page, which runs them with `browser.js`: text, buttons and fields, files from the web, and a canvas
+# with keys, the pointer and sound. Positions and sizes are in points of the canvas, from its left and top. Colours are
+# (red, green, blue), each from 0 to 1.
 
 type Color = (f64, f64, f64)
 
 # What a running program is told. `Frame` comes before each time that the screen is drawn, with the seconds since the start.
-# Keys have the names of the places on the keyboard, such as "ArrowLeft", "KeyA" and "Space".
+# Keys have the names of the places on the keyboard, such as "ArrowLeft", "KeyA" and "Space". `Click`, `Typed`, `Entered`
+# (the Enter key in a field) and `Checked` come with the name of the element. `Loaded` answers `load!`.
 type Event =
-  Frame(f64) | KeyDown(bytes) | KeyUp(bytes) | PointerMove(f64, f64) | PointerDown(f64, f64) | PointerUp(f64, f64)
+  Frame(f64) | KeyDown(bytes) | KeyUp(bytes) | PointerMove(f64, f64) | PointerDown(f64, f64) | PointerUp(f64, f64) |
+  Click(bytes) | Typed(bytes, bytes) | Entered(bytes) | Checked(bytes, bool) | Loaded(bytes, Option(bytes))
+
+# What `show!` puts on the page: `Heading(text)`, `Text(text)`, `Link(text, address)`, `Button(name, text)`,
+# `Field(name, label, value)` for a line, `Lines(name, label, value)` for longer text, `Checkbox(name, label, checked)`,
+# `Choice(name, label, options, chosen)`, and `Row(elements)` beside each other. Events have the name.
+type Element =
+  Heading(bytes) | Text(bytes) | Link(bytes, bytes) | Button(bytes, bytes) | Field(bytes, bytes, bytes) |
+  Lines(bytes, bytes, bytes) | Checkbox(bytes, bytes, bool) | Choice(bytes, bytes, [bytes], bytes) | Row([Element])
 
 host store! : (i32, i32) -> () from "murulang"
 host store_float! : (i32, f32) -> () from "murulang"
 host bytes! : (i32, i32, i32) -> bytes from "murulang"
 
 host events! : (s, (s, i32, f64, f64) ->! s) -> () from "browser"
-host key! : (i32, i32) -> i32 from "browser"
+host answers! : (s, (s, i32, f64, f64) ->! s) -> () from "browser"
+host told_size! : i32 -> i32 from "browser"
+host told! : (i32, i32) -> () from "browser"
+host begin_page! : () from "browser"
+host end_page! : () from "browser"
+host begin_row! : () from "browser"
+host end_row! : () from "browser"
+host element! : (i32, bytes, bytes, bytes, bool) -> () from "browser"
+host option! : bytes -> () from "browser"
+host fetch! : (bytes, bytes) -> () from "browser"
 host take_keys! : () from "browser"
 host canvas_width! : i32 from "browser"
 host canvas_height! : i32 from "browser"
@@ -52,19 +71,77 @@ run!(start, next!) = events!(start, (state, kind, a, b) => next!(state, event!(k
 event! : (i32, f64, f64) -> Event
 event!(kind, a, b) =
   match kind
-    1 -> KeyDown(name!)
-    2 -> KeyUp(name!)
+    1 -> KeyDown(words!(0))
+    2 -> KeyUp(words!(0))
     3 -> PointerMove(a, b)
     4 -> PointerDown(a, b)
     5 -> PointerUp(a, b)
+    6 -> Click(words!(0))
+    7 -> Typed(words!(0), words!(1))
+    8 -> Entered(words!(0))
+    9 -> Checked(words!(0), a == 1)
+    10 -> Loaded(words!(0), if a == 1 then Some(words!(1)) else None)
     _ -> Frame(a)
 
-name! : bytes
-name! =
-  block = alloc!(12 + 64)
-  size = key!(block + 12, 64)
+# The text that came with the event: 0 is the name, and 1 what was typed or loaded
+words! : i32 -> bytes
+words!(which) =
+  size = told_size!(which)
+  block = alloc!(12 + size)
   store!(block + 8, size)
+  told!(which, block + 12)
   bytes!(block, block + 12, size)
+
+# Shows elements on the page and keeps the program running after `main!`. For each click, key press in a field or loaded
+# file, the first function gives the next state from the last one, and the second says what the page shows for it. There
+# are no `Frame` events.
+export app! : (s, (s, Event) ->! s, s -> [Element]) -> ()
+app!(start, update!, view) =
+  show!(view(start))
+  answers!(start, (state, kind, a, b) => step!(update!(state, event!(kind, a, b)), view))
+
+step! : (s, s -> [Element]) -> s
+step!(state, view) =
+  show!(view(state))
+  state
+
+# Shows these elements on the page, in place of those before. What stays the same isn't touched, so a field keeps its cursor.
+export show! : [Element] -> ()
+show!(elements) =
+  begin_page!
+  put!(elements)
+  end_page!
+
+put! : [Element] -> ()
+put!([]) = ()
+put!([e, ..rest]) =
+  match e
+    Heading(text) -> element!(0, "", text, "", false)
+    Text(text) -> element!(1, "", text, "", false)
+    Link(text, address) -> element!(2, "", text, address, false)
+    Button(name, text) -> element!(3, name, text, "", false)
+    Field(name, label, value) -> element!(4, name, label, value, false)
+    Lines(name, label, value) -> element!(5, name, label, value, false)
+    Checkbox(name, label, checked) -> element!(6, name, label, "", checked)
+    Choice(name, label, options, chosen) ->
+      element!(7, name, label, chosen, false)
+      options!(options)
+    Row(elements) ->
+      begin_row!
+      put!(elements)
+      end_row!
+  put!(rest)
+
+options! : [bytes] -> ()
+options!([]) = ()
+options!([o, ..rest]) =
+  option!(o)
+  options!(rest)
+
+# Gets a file from an address, which can be relative to the page. `Loaded(name, Some(contents))` comes when it is there, and
+# `Loaded(name, None)` if that failed. Other websites have to allow it (CORS).
+export load! : (bytes, bytes) -> ()
+load!(name, address) = fetch!(name, address)
 
 # Asks for `KeyDown` and `KeyUp` while the canvas has the focus. Without this, keys such as the arrows scroll the page.
 export capture_keys! : ()

@@ -28,6 +28,23 @@ fn fails(source: &str, want: &str) {
 }
 
 #[test]
+fn the_host_can_keep_values_of_any_type() {
+    for state in ["\"text\"", "[1, 2]", "(\"a\", 1)", "()", "2.5"] {
+        let source = format!(
+            "host keep! : (s, (s, i32) ->! s, bytes) -> () from \"test\"\nmain! = keep!({state}, next!, \"lent\")\nnext!(s, _) = s"
+        );
+        Runner::new().check(&common::compile(&source, true), &source);
+    }
+}
+
+#[test]
+fn brackets_over_several_lines() {
+    main_is("main = f(\n  1,\n  2,\n)\n\nf(a, b) = a + b", "3");
+    main_is("list = [\n  1,\n  2\n]\nmain = (len(list), len([\n]))", "2 0");
+    main_is("main =\n  a = [\n    1,\n  ]\n  len(a)", "1");
+}
+
+#[test]
 fn arithmetic() {
     main_is("main = 1 + 2 + 3", "6");
     main_is("main = 2 + 3 * 4 - 1", "13");

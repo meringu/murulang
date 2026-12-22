@@ -40,6 +40,7 @@ fn documented_programs_work() {
                 "error" => assert!(result.is_err(), "this should not compile: {place}"),
                 mark => {
                     let out = result.unwrap_or_else(|e| panic!("{place}\n{}", e[0].render("", code)));
+                    runner.check(&out, &place);
                     assert!(out.warnings.is_empty(), "{place}\n{}", out.warnings[0].render("", code));
                     if let Some(want) = mark.strip_prefix("prints = ") {
                         assert_eq!(printed(&runner, &out).trim_end().replace('\n', "\\n"), want, "{place}");
@@ -59,6 +60,7 @@ fn documented_programs_work() {
 #[test]
 fn examples_compile_small() {
     let index = fs::read_to_string(folder("examples/index.txt")).unwrap();
+    let runner = Runner::new();
     let mut total = 0;
     for file in fs::read_dir(folder("examples")).unwrap() {
         let path = file.unwrap().path();
@@ -71,10 +73,11 @@ fn examples_compile_small() {
         let out = murulang::compile(&source, &library)
             .unwrap_or_else(|e| panic!("{}", e.iter().map(|d| d.render(name, &source)).collect::<String>()));
         assert!(out.warnings.is_empty(), "{name}: {}", out.warnings[0].render(name, &source));
+        runner.check(&out, name);
         total += out.wasm.len();
     }
     // A change that makes programs larger should be noticed.
-    assert!(total < 75_000, "the examples now take {total} bytes");
+    assert!(total < 92_000, "the examples now take {total} bytes");
 }
 
 #[test]

@@ -75,8 +75,119 @@ const KEY_UP = 2;
 const MOVE = 3;
 const DOWN = 4;
 const UP = 5;
+const CLICK = 6;
+const TYPED = 7;
+const ENTERED = 8;
+const CHECKED = 9;
+const LOADED = 10;
 
-/** Runs a program, and shows on a canvas what it draws. */
+// The kinds of elements, as `std/browser` numbers them
+const [HEADING, TEXT, LINK, BUTTON, FIELD, LINES, CHECKBOX, CHOICE, ROW] = [0, 1, 2, 3, 4, 5, 6, 7, 8];
+const TAGS = ['h2', 'p', 'p', 'button', 'input', 'textarea', 'input', 'select', 'div'];
+
+const node = (tag, set = {}) => Object.assign(document.createElement(tag), set);
+
+/** An address that a link may have. Others, such as `javascript:`, could run code on the page. */
+function address(text) {
+  if (!URL.canParse(text, document.baseURI)) return undefined;
+  const url = new URL(text, document.baseURI);
+  return ['https:', 'http:', 'mailto:'].includes(url.protocol) ? url.href : undefined;
+}
+
+/** Shows the elements that a program asks for, and says what happens in them. */
+class Page {
+  static #count = 0;
+  #root;
+  #tell;
+  #unread;
+
+  /** `unread` says whether the program hasn't seen yet what was last typed into an element. */
+  constructor(root, tell, unread) {
+    this.#root = root;
+    this.#tell = tell;
+    this.#unread = unread;
+  }
+
+  show(items) {
+    this.#fill(this.#root, items);
+  }
+
+  #fill(parent, items) {
+    // Elements are used again, so that the focus and the cursor stay where they are.
+    const old = new Map();
+    for (const box of [...parent.children]) {
+      if (old.has(box.key)) old.get(box.key).push(box);
+      else old.set(box.key, [box]);
+    }
+    const boxes = items.map((item) => {
+      const key = `${item.kind} ${item.name || (item.items?.find((i) => i.name)?.name ?? '')}`;
+      const box = old.get(key)?.shift() ?? this.#make(item, key);
+      this.#update(box, item);
+      return box;
+    });
+    for (const rest of old.values()) rest.forEach((box) => box.remove());
+    boxes.forEach((box, i) => {
+      if (parent.children[i] !== box) parent.insertBefore(box, parent.children[i] ?? null);
+    });
+  }
+
+  #make({ kind, name }, key) {
+    const main = node(TAGS[kind]);
+    if (kind === LINK) {
+      const box = node('p', { key, main: node('a') });
+      box.append(box.main);
+      return box;
+    }
+    if (kind === ROW) main.className = 'row';
+    if (kind === BUTTON) {
+      main.type = 'button';
+      main.addEventListener('click', () => this.#tell([CLICK, 0, 0, name]));
+    }
+    if (kind < FIELD || kind === ROW) return Object.assign(main, { key, main });
+    // A field and its label
+    const box = node('div', { key, main, className: kind === CHECKBOX ? 'field check' : 'field' });
+    main.id = `muru-${++Page.#count}`;
+    main.name = name;
+    box.label = node('label', { htmlFor: main.id });
+    box.append(...(kind === CHECKBOX ? [main, box.label] : [box.label, main]));
+    if (kind === CHECKBOX) {
+      main.type = 'checkbox';
+      main.addEventListener('change', () => this.#tell([CHECKED, Number(main.checked), 0, name]));
+    } else {
+      main.addEventListener('input', () => this.#tell([TYPED, 0, 0, name, main.value]));
+    }
+    if (kind === FIELD) {
+      main.autocomplete = 'off';
+      main.addEventListener('keydown', (e) => {
+        // While a word is being composed, Enter only ends that.
+        if (e.key === 'Enter' && !e.isComposing) this.#tell([ENTERED, 0, 0, name]);
+      });
+    }
+    return box;
+  }
+
+  #update(box, { kind, name, label, value, on, options, items }) {
+    const { main } = box;
+    if (kind === ROW) return this.#fill(main, items);
+    const words = box.label ?? main;
+    if (words.textContent !== label) words.textContent = label;
+    if (kind === LINK) {
+      const to = address(value);
+      if (to) main.href = to;
+      else main.removeAttribute('href');
+    }
+    if (kind === CHOICE && options.join('\0') !== main.shown) {
+      main.replaceChildren(...options.map((text) => new Option(text, text)));
+      main.shown = options.join('\0');
+    }
+    if (kind < FIELD || this.#unread(name)) return undefined;
+    if (kind === CHECKBOX) main.checked = on;
+    else if (main.value !== value) main.value = value;
+    return undefined;
+  }
+}
+
+/** Runs a program, shows on a canvas what it draws, and its text, buttons and fields in an element of the page. */
 export class Player {
   #canvas;
   #program;
@@ -87,6 +198,10 @@ export class Player {
   #going = false;
   #time = 0;
   #events = [];
+  #wake = () => {};
+  /** Changes when another program starts, which mustn't hear what the last one loaded */
+  #life = {};
+  #page;
   #held = new Set();
   /** Called with what the program prints: pairs of a stream (1, or 2 for errors) and a text */
   onprint = (parts) => parts.forEach(([stream, text]) => (stream === 2 ? console.error : console.log)(text));
@@ -95,10 +210,15 @@ export class Player {
   /** Called twice a second with the number of frames a second */
   onrate = () => {};
 
-  /** `workers` is how many processor cores may work on the points of a picture. */
-  constructor(canvas, { workers = Math.max(1, Math.min(8, (navigator.hardwareConcurrency || 2) - 1)), limit = LIMIT } = {}) {
+  /**
+   * `page` is the element for text, buttons and fields. Without one, they go below the canvas. `workers` is how many
+   * processor cores may work on the points of a picture.
+   */
+  constructor(canvas = node('canvas'), { page = node('div'), workers = Math.max(1, Math.min(8, (navigator.hardwareConcurrency || 2) - 1)), limit = LIMIT } = {}) {
     this.#canvas = canvas;
     this.#workers = workers;
+    if (!page.isConnected) canvas.after(page);
+    this.#page = new Page(page, (event) => this.#push(event), (name) => this.#events.some((e) => e[0] >= TYPED && e[3] === name));
     this.#program = new Lane(import.meta.url, limit);
     this.#program.onprint = (parts) => this.onprint(parts);
     this.#speaker = new Speaker(limit);
@@ -126,12 +246,14 @@ export class Player {
 
   /**
    * Starts a compiled program from its beginning, and says what it does: `running` if it goes on after `main!`, `drawn` if
-   * it drew something, `keys` if it wants keys, `sound` if it offers one, and `code`, its exit status.
+   * it drew something, `page` if it shows elements, `app` if it only waits for events, `keys` if it wants keys, `sound` if it offers one, and `code`, its exit status.
    * `play: false` shows only the first frame. `keep` carries on from the time of the program before.
    */
   async start(module, { play = true, keep = false, width = this.#canvas.width, height = this.#canvas.height } = {}) {
     const run = ++this.#run;
     this.#going = false;
+    this.#life = {};
+    this.#wake();
     this.#program.load(module);
     if (!keep) this.#time = 0;
     this.#events = [];
@@ -150,12 +272,15 @@ export class Player {
     this.#info = info;
     if (info.keys && this.#canvas.tabIndex < 0) this.#canvas.tabIndex = 0;
     if (info.image) this.#put(info.image);
+    this.#page.show(info.page ?? []);
+    this.#load(info.loads);
     if (info.sound === undefined || !keep) this.#speaker.stop();
     if (info.sound !== undefined) this.#speaker.load(module, info.sound);
     if (info.running) {
-      this.#going = play;
+      // One that waits for events doesn't move.
+      this.#going = play || Boolean(info.app);
       try {
-        await this.#frame(run);
+        if (!info.app) await this.#frame(run);
         this.#loop(run);
       } catch (e) {
         if (run === this.#run && e.message !== 'replaced') this.#fail(e);
@@ -171,6 +296,7 @@ export class Player {
   pause() {
     this.#going = false;
     this.#run++;
+    this.#wake();
   }
 
   resume() {
@@ -182,7 +308,9 @@ export class Player {
   /** Ends the program and its sound. */
   stop() {
     this.pause();
+    this.#life = {};
     this.#info = {};
+    this.#page.show([]);
     this.#program.stop();
     this.#speaker.stop();
   }
@@ -192,7 +320,7 @@ export class Player {
     if (!this.#info.keys || this.#held.has(code) === down) return;
     if (down) this.#held.add(code);
     else this.#held.delete(code);
-    this.#events.push([down ? KEY_DOWN : KEY_UP, 0, 0, code]);
+    this.#push([down ? KEY_DOWN : KEY_UP, 0, 0, code]);
   }
 
   /** Plays the sound that the program offers. Browsers allow it only after a click or a key. */
@@ -213,6 +341,26 @@ export class Player {
     return this.#speaker.output;
   }
 
+  #push(event) {
+    this.#events.push(event);
+    this.#wake();
+  }
+
+  /** Gets the files that the program asked for. */
+  #load(files = []) {
+    const life = this.#life;
+    for (const [name, from] of files) {
+      const get = async () => {
+        const response = await fetch(new URL(from, document.baseURI));
+        if (!response.ok) throw new Error(`${from}: ${response.status}`);
+        return new Uint8Array(await response.arrayBuffer());
+      };
+      get().then((data) => [LOADED, 1, 0, name, data], () => [LOADED, 0, 0, name]).then((event) => {
+        if (life === this.#life) this.#push(event);
+      });
+    }
+  }
+
   #point(kind, e) {
     if (!this.#info.running) return;
     const box = this.#canvas.getBoundingClientRect();
@@ -220,7 +368,7 @@ export class Player {
     const event = [kind, x * this.#canvas.width, y * this.#canvas.height];
     // The last place is enough.
     if (kind === MOVE && this.#events.at(-1)?.[0] === MOVE) this.#events.pop();
-    this.#events.push(event);
+    this.#push(event);
   }
 
   #put(image) {
@@ -241,15 +389,23 @@ export class Player {
   async #frame(run) {
     const events = this.#events;
     this.#events = [];
-    const image = await this.#program.ask({ job: 'turn', events: [...events, [FRAME, this.#time, 0]] });
-    if (run === this.#run) this.#put(image);
-    else image.close();
+    if (!this.#info.app) events.push([FRAME, this.#time, 0]);
+    const { image, page, loads } = await this.#program.ask({ job: 'turn', events });
+    this.#load(loads);
+    if (run !== this.#run) return image?.close();
+    if (image) this.#put(image);
+    if (page) this.#page.show(page);
+    return undefined;
   }
 
   async #loop(run) {
     try {
       let last = performance.now();
       let [frames, since] = [0, last];
+      while (this.#info.app && this.#going && run === this.#run) {
+        if (this.#events.length) await this.#frame(run);
+        else await new Promise((resolve) => (this.#wake = resolve));
+      }
       while (this.#going && run === this.#run) {
         const now = await new Promise(requestAnimationFrame);
         if (run !== this.#run) return;
@@ -377,7 +533,12 @@ let info;
 let page; // the canvas that the program draws on
 let pen;
 let state = [];
-let key = '';
+/** The name that came with the event, and what was typed or loaded */
+let told = [];
+/** The elements to show, if they are new, and the lists that are being filled */
+let shown;
+let lists = [];
+let loads = [];
 /** What the program drew since the last frame. Pictures take time, and what comes after them has to wait. */
 let drawn = [];
 let helpers = [];
@@ -497,9 +658,25 @@ const browser = {
     info.step = args.pop();
     state = args;
   },
-  key(at, size) {
-    return new TextEncoder().encodeInto(key, bytes(at, size)).written;
+  answers(...args) {
+    info.app = true;
+    browser.events(...args);
   },
+  told_size: (which) => told[which].length,
+  told: (which, at) => bytes(at, told[which].length).set(told[which]),
+  begin_page: () => void (lists = [[]]),
+  end_page: () => void ([shown] = lists),
+  begin_row() {
+    const items = [];
+    lists.at(-1).push({ kind: ROW, items });
+    lists.push(items);
+  },
+  end_row: () => void lists.pop(),
+  element(kind, n, name, l, label, v, value, on) {
+    lists.at(-1).push({ kind, name: text(n, name), label: text(l, label), value: text(v, value), on: Boolean(on), options: [] });
+  },
+  option: (at, length) => void lists.at(-1).at(-1).options.push(text(at, length)),
+  fetch: (n, name, a, address) => void loads.push([text(n, name), text(a, address)]),
   take_keys: () => void (info.keys = true),
   canvas_width: () => info.width,
   canvas_height: () => info.height,
@@ -569,7 +746,7 @@ function load(module) {
   instance = new WebAssembly.Instance(module, imports);
 }
 
-/** Draws what waits, in order. */
+/** Draws what waits, in order, and gives what is new for the page. */
 async function paint() {
   const actions = drawn;
   drawn = [];
@@ -578,6 +755,9 @@ async function paint() {
     if (wait instanceof Promise) await wait;
   }
   flush();
+  const news = { page: shown, loads, image: actions.length ? await createImageBitmap(page) : undefined };
+  [shown, loads] = [undefined, []];
+  return news;
 }
 
 /** Where the last rows or samples were, so that the program can use the memory again. */
@@ -595,7 +775,7 @@ const jobs = {
     pen = page.getContext('2d');
     ruler = new OffscreenCanvas(1, 1).getContext('2d');
     Object.assign(info, { width, height, code: 0 });
-    [drawn, decoders, waiting, printed] = [[], {}, [], 0];
+    [drawn, decoders, waiting, printed, shown, loads] = [[], {}, [], 0, undefined, []];
     while (helpers.length < workers) helpers.push(new Lane(import.meta.url, 0));
     helpers.forEach((h) => h.load(module));
     try {
@@ -606,20 +786,19 @@ const jobs = {
     } finally {
       flush();
     }
-    await paint();
-    const { running, keys, sound, code } = info;
-    return { running, keys, sound, code, drawn: info.drawn, image: info.drawn ? await createImageBitmap(page) : undefined };
+    const news = await paint();
+    const { running, app, keys, sound, code } = info;
+    return { running, app, keys, sound, code, drawn: info.drawn, ...news };
   },
 
-  /** Tells a running program what happened, and gives the canvas after that. */
+  /** Tells a running program what happened, and gives what changed. */
   async turn({ events }) {
     const step = instance.exports.table.get(info.step);
-    for (const [kind, a, b, name] of events) {
-      key = name ?? '';
+    for (const [kind, a, b, ...words] of events) {
+      told = words.map((w) => (typeof w === 'string' ? new TextEncoder().encode(w) : w));
       state = flat(step(...state, kind, a, b));
     }
-    await paint();
-    return createImageBitmap(page);
+    return paint();
   },
 
   /** Rows `first`, `first + every`, ... of a picture */
@@ -644,7 +823,7 @@ if (typeof document === 'undefined' && typeof postMessage === 'function' && impo
   onmessage = async ({ data }) => {
     try {
       const result = await jobs[data.job](data);
-      const moved = [result?.buffer, result?.image, result instanceof ImageBitmap && result].filter(Boolean);
+      const moved = [result?.buffer, result?.image].filter(Boolean);
       postMessage({ id: data.id, result }, moved);
     } catch (e) {
       // A helper has explained it already.

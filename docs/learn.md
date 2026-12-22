@@ -236,6 +236,8 @@ sum([first, ..rest]) = first + sum(rest)
 new list. If the program doesn't use the old one again, the new items go into its memory and nothing is copied, so
 adding items one by one is fast.
 
+A long list can have a line for each item, with a comma after the last one too and `]` on a line of its own.
+
 ## Using libraries
 
 `import` makes the functions of another file available. This one comes with Murulang:
@@ -410,6 +412,28 @@ rings(x, y, time) =
 
 `rings` has no `!`: its colour depends only on its arguments. So the playground can calculate several rows of the
 picture at the same time, one on each processor core.
+
+## Buttons and fields
+
+A program can show a page of its own. This one counts clicks: `next!` gives the next state for each event, and `page` the
+elements to show for it.
+
+```muru
+import std/browser
+import std/bytes
+
+main! = browser.app!(0, next!, page)
+
+next!(count, browser.Click(_)) = count + 1
+next!(count, _) = count
+
+page(count) = [
+  browser.Text("Clicked: " ++ bytes.from_int(count)),
+  browser.Button("again", "Click here"),
+]
+```
+
+[Buttons and fields](/playground.html#buttons-and-fields) lists the other elements.
 
 ## Where next
 

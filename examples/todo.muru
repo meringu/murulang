@@ -1,0 +1,41 @@
+# A list of things to do. `page` makes the elements for a state, and `next!` the next state after a click or a key.
+import std/browser
+import std/bytes
+import std/list
+
+type Task = Task(id : i32, text : bytes, done : bool)
+type State = State(tasks : [Task], typed : bytes, count : i32)
+
+main! = browser.app!(start, next!, page)
+
+start : State
+start = State([Task(1, "Write a program", true), Task(2, "Tick this box", false)], "", 2)
+
+next! : (State, browser.Event) -> State
+next!(state, browser.Typed(_, text)) = State(typed = text, ..state)
+next!(state, browser.Entered(_)) = add(state)
+next!(state, browser.Click("add")) = add(state)
+next!(state, browser.Click(_)) = State(tasks = list.filter(state.tasks, t => not t.done), ..state)
+next!(state, browser.Checked(name, on)) =
+  State(tasks = list.map(state.tasks, t => if key(t) == name then Task(done = on, ..t) else t), ..state)
+next!(state, _) = state
+
+add : State -> State
+add(state) =
+  text = bytes.trim(state.typed)
+  id = state.count + 1
+  if text == "" then state else State(state.tasks ++ [Task(id, text, false)], "", id)
+
+key : Task -> bytes
+key(task) = bytes.from_int(i64(task.id))
+
+page : State -> [browser.Element]
+page(state) =
+  left = len(list.filter(state.tasks, t => not t.done))
+  [browser.Heading("To do")]
+    ++ list.map(state.tasks, t => browser.Checkbox(key(t), t.text, t.done))
+    ++ [
+      browser.Row([browser.Field("new", "Something else to do", state.typed), browser.Button("add", "Add")]),
+      browser.Text(bytes.from_int(i64(left)) ++ " left"),
+      browser.Button("clear", "Remove what is done"),
+    ]

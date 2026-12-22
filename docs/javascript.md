@@ -51,7 +51,7 @@ new TextDecoder().decode(new Uint8Array(instance.exports.memory.buffer, at, leng
 
 Functions that take text, lists or other functions, or that give lists, can't be called from outside the program.
 
-## Drawing, games and sound
+## Pages, drawing, games and sound
 
 Programs that use [`std/browser`](/libraries.html#std-browser) need [`browser.js`](/browser.js) on the page. It is one file
 without dependencies. Copy it next to your module:
@@ -66,11 +66,21 @@ without dependencies. Copy it next to your module:
 </script>
 ```
 
+Text, buttons and fields go into a `<div>` after the canvas, or into an element that you choose. A program that draws nothing
+needs no canvas:
+
+```js
+const player = new Player(undefined, { page: document.querySelector('main') });
+```
+
+They are ordinary elements without styles: `h2`, `p`, `a` and `button`, a `div` with the class `field` around each label and
+its `input`, `textarea` or `select` (and `check` for a checkbox), and one with the class `row` for a `Row`.
+
 The playground is made with the same file. The program runs in a worker, so your page keeps responding while it calculates.
 
 | | |
 |---|---|
-| `await player.start(module)` | runs `main!`; gives an object that says whether the program is `running`, has `drawn`, wants `keys`, or offers a `sound` |
+| `await player.start(module)` | runs `main!`; gives an object that says whether the program is `running`, has `drawn`, shows elements in a `page`, wants `keys`, or offers a `sound` |
 | `player.pause()`, `player.resume()` | stop and continue the frames |
 | `player.listen()`, `player.silence()` | play and stop the sound that the program offers; browsers allow it only after a click or a key |
 | `player.key('ArrowLeft', true)` | a key goes down, or with `false` up, for buttons on your page |
@@ -80,8 +90,8 @@ The playground is made with the same file. The program runs in a worker, so your
 
 A step that takes more than 5 seconds is stopped. `new Player(canvas, { limit: 0 })` never stops one.
 
-`std/browser` has no functions yet for the rest of the page, such as its text and buttons, or for loading data. Give your
-program functions of your own for that, as described next.
+`browser.load!` uses `fetch`, so your page has the same access as with JavaScript of its own. For anything else on the page,
+give your program functions of your own, as described next.
 
 ## What a program asks for
 

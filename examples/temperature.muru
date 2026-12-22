@@ -1,0 +1,19 @@
+# Turns degrees Celsius into Fahrenheit while you type. The state is the text in the field.
+import std/browser
+import std/bytes
+
+main! = browser.app!("20", next!, page)
+
+next! : (bytes, browser.Event) -> bytes
+next!(_, browser.Typed(_, text)) = text
+next!(text, _) = text
+
+page : bytes -> [browser.Element]
+page(text) = [
+  browser.Field("celsius", "Degrees Celsius", text),
+  browser.Text(answer(bytes.to_float(text))),
+]
+
+answer : Option(f64) -> bytes
+answer(Some(c)) = bytes.from_float(c * 9 / 5 + 32, 1) ++ " degrees Fahrenheit"
+answer(None) = "That isn't a number."

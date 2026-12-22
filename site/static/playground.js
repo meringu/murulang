@@ -8,7 +8,7 @@ const $ = (id) => document.getElementById(id);
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
 
 const editor = new Editor($('editor'));
-const player = new Player($('picture'));
+const player = new Player($('picture'), { page: $('page') });
 /** Calls single functions */
 const calls = new Lane('/worker.js');
 
@@ -149,8 +149,8 @@ async function start({ keep = false, play = !calm.matches } = {}) {
   const next = await player.start(mine.module, { keep, play: play && !paused, ...SIZE });
   if (mine !== program) return;
   info = next ?? {};
-  $('stage').hidden = !info.drawn && !info.running;
-  $('pause').hidden = $('restart').hidden = !info.running;
+  $('stage').hidden = !info.drawn && (!info.running || Boolean(info.app));
+  $('pause').hidden = $('restart').hidden = !info.running || Boolean(info.app);
   $('keys').hidden = $('hint').hidden = !info.keys;
   $('sound').hidden = info.sound === undefined;
   showPause();

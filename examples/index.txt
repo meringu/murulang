@@ -34,6 +34,8 @@ Numbers | pi | Estimating pi | A million random darts.
 Numbers | root | Square root by hand | Improves a guess until it stops changing.
 Text | words | Counting words | Sorting a list to find the most common words.
 Text | calculator | Calculator | A type with cases, for sums inside sums.
+Pages | todo | To-do list | Text, a field, buttons and boxes to tick.
+Pages | temperature | Temperature | Reads a field while you type.
 To import | canvas | canvas.muru | Pictures, animations and shapes.
 To import | game | game.muru | Running a game, and reading its keys.
 To import | color | color.muru | Hues, mixing and packing.

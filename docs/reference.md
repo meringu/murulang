@@ -158,7 +158,18 @@ number of a single byte, 97 here, and takes any whole-number type that it is nee
 | `\\` `\"` `\'` | the character itself |
 | `\x1b` | the byte with that hexadecimal number |
 
-`[1, 2, 3]` is a list, and `[]` an empty one.
+`[1, 2, 3]` is a list, and `[]` an empty one. A longer one can have a line for each item. A comma after the last item is
+allowed, there and in calls, and the closing bracket can be in the first column:
+
+```muru = 3
+main = len(days)
+
+days = [
+  "Friday",
+  "Saturday",
+  "Sunday",
+]
+```
 
 ## Functions
 
@@ -405,7 +416,7 @@ calls to it may be shared or left out.
 
 Results can be numbers, bools, tuples of them, and values of a type that is a small letter.
 
-Two hosts have libraries. `std/browser` uses the functions of [`browser.js`](/javascript.html#drawing-games-and-sound), for
+Two hosts have libraries. `std/browser` uses the functions of [`browser.js`](/javascript.html#pages-drawing-games-and-sound), for
 programs on a web page. The libraries for files, printing, time and random numbers use [WASI](https://wasi.dev), so that any
 WASI host can run a command. [Using it from JavaScript](/javascript.html#what-a-program-asks-for) shows how to be one.
 

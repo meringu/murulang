@@ -148,6 +148,7 @@ cargo install --path crates/muru
 | `muru run file.muru` | runs `main!`, or shows what `main` is |
 | `muru run file.muru a b` | gives `main!` the arguments `a` and `b` |
 | `muru run file.muru gcd 48 36` | calls an exported function |
+| `./file.muru a b` | the same as `muru run file.muru a b`, if the file starts with the line `#!/usr/bin/env muru` and `chmod +x` was used on it |
 | `muru build file.muru -o out.wasm` | compiles to WebAssembly |
 | `muru check file.muru` | looks for errors only |
 | `muru wat file.muru` | shows the WebAssembly as text |

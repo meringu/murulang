@@ -48,6 +48,11 @@ fn start() -> ExitCode {
             println!("muru {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
+        // A file that starts with `#!/usr/bin/env muru`
+        [file, ref rest @ ..] if Path::new(file).is_file() => match run(file, rest) {
+            Ok(code) => return code,
+            Err(e) => Err(e),
+        },
         _ => Err(USAGE.to_string()),
     };
     match result {

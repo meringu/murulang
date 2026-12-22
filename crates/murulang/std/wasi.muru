@@ -108,7 +108,10 @@ close!(fd) =
   ()
 
 export terminal! : i32 -> bool
-terminal!(fd) = fd_fdstat_get!(fd, scratch) == 0 and load_byte!(scratch) == 2
+terminal!(fd) =
+  # Files such as /dev/null have the same type, but the rights 4 and 32: to change the place in them, and to ask for it.
+  fd_fdstat_get!(fd, scratch) == 0 and load_byte!(scratch) == 2 and load_byte!(scratch + 8) % 8 / 4 == 0 and
+    load_byte!(scratch + 8) % 64 / 32 == 0
 
 export args! : [bytes]
 args! = strings!(args_sizes_get!, args_get!)

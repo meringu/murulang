@@ -6,5 +6,5 @@ edition.workspace = true
 authors.workspace = true
 
 [dev-dependencies]
-wasmtime = { version = "51", default-features = false, features = ["cranelift", "runtime"] }
-wasmtime-wasi = { version = "51", default-features = false, features = ["p1"] }
+wasmtime = { version = "52", default-features = false, features = ["cranelift", "runtime"] }
+wasmtime-wasi = { version = "52", default-features = false, features = ["p1"] }
